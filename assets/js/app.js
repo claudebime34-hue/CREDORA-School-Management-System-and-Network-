@@ -63,37 +63,68 @@
     } catch (e) { console.warn(e); }
   });
 
+  function snapshotForm(form) {
+    var fields = [], values = {};
+    new FormData(form).forEach(function (value, name) {
+      if (name === '_csrf') return;
+      var text = String(value);
+      fields.push([name, text]);
+      values[name] = text;
+    });
+    return { fields: fields, values: values };
+  }
   // Offline drafts for attendance & marks (SRS 16.4): forms with data-draft="key"
   document.querySelectorAll('form[data-draft]').forEach(function (f) {
     var key = 'edv-draft-' + f.getAttribute('data-draft');
     try {
       var saved = JSON.parse(localStorage.getItem(key) || 'null');
-      if (saved && !f.hasAttribute('data-fresh')) {
+      if (saved && (!f.hasAttribute('data-fresh') || saved._offlinePending)) {
         Object.keys(saved).forEach(function (n) {
+          if (n === '_offlinePending') return;
           var els = f.querySelectorAll('[name="' + CSS.escape(n) + '"]');
           els.forEach(function (el) {
             if (el.type === 'radio' || el.type === 'checkbox') el.checked = (el.value === saved[n]);
-            else if (!el.value) el.value = saved[n];
+            else if (saved._offlinePending || !el.value) el.value = saved[n];
           });
         });
         var note = f.querySelector('.draft-note');
+        if (saved._offlinePending && !note) {
+          note = document.createElement('div');
+          note.className = 'alert alert-warning small draft-note';
+          note.setAttribute('role', 'status');
+          f.prepend(note);
+        }
+        if (saved._offlinePending) note.textContent = document.documentElement.lang === 'fr'
+          ? 'Ce formulaire attend une synchronisation. Corrigez les données si nécessaire, puis enregistrez.'
+          : 'This form is waiting to sync. Correct any data if needed, then save.';
         if (note) note.classList.remove('d-none');
       }
     } catch (e) {}
     f.addEventListener('input', function () {
-      var data = {};
-      new FormData(f).forEach(function (v, k) { if (k !== '_csrf') data[k] = v; });
+      var data = snapshotForm(f).values;
+      try {
+        var previous = JSON.parse(localStorage.getItem(key) || 'null');
+        if (previous && previous._offlinePending) data._offlinePending = true;
+      } catch (e) {}
       try { localStorage.setItem(key, JSON.stringify(data)); } catch (e) {}
     });
     f.addEventListener('submit', function (ev) {
+      var snapshot = snapshotForm(f);
+      var pending = offlineQueue.forDraft(key);
       if (!navigator.onLine && offlineToken()) {
-        // No connection: keep the whole form on this device and send it when the connection returns
         ev.preventDefault();
-        var fields = [];
-        new FormData(f).forEach(function (v, k) { if (k !== '_csrf') fields.push([k, String(v)]); });
-        offlineQueue.add({ url: f.action, fields: fields, label: f.getAttribute('data-offline-label') || document.title, at: Date.now() });
-        try { localStorage.removeItem(key); } catch (e) {}
+        snapshot.values._offlinePending = true;
+        try { localStorage.setItem(key, JSON.stringify(snapshot.values)); } catch (e) {}
+        offlineQueue.upsert({ url: f.action, fields: snapshot.fields, label: f.getAttribute('data-offline-label') || document.title, at: Date.now(), draftKey: key, page: location.pathname + location.search });
         toast(f.getAttribute('data-offline-msg') || 'Saved on this device. It will be sent automatically when you are back online.');
+        return;
+      }
+      if (navigator.onLine && pending) {
+        ev.preventDefault();
+        snapshot.values._offlinePending = true;
+        try { localStorage.setItem(key, JSON.stringify(snapshot.values)); } catch (e) {}
+        offlineQueue.upsert({ url: f.action, fields: snapshot.fields, label: f.getAttribute('data-offline-label') || document.title, at: Date.now(), draftKey: key, page: location.pathname + location.search });
+        flushQueue();
         return;
       }
       try { localStorage.removeItem(key); } catch (e) {}
@@ -109,32 +140,179 @@
   }
   var offlineQueue = {
     key: 'edv-offline-queue',
-    all: function () { try { return JSON.parse(localStorage.getItem(this.key) || '[]'); } catch (e) { return []; } },
+    all: function () {
+      try {
+        var items = JSON.parse(localStorage.getItem(this.key) || '[]');
+        return items.map(function (item, index) {
+          if (!item.id) item.id = String(item.at || 0) + '-' + index;
+          if (item.state === 'sending') item.state = 'pending';
+          return item;
+        });
+      } catch (e) { return []; }
+    },
     save: function (q) { try { localStorage.setItem(this.key, JSON.stringify(q)); } catch (e) {} renderQueue(); },
-    add: function (item) { var q = this.all(); q.push(item); this.save(q); }
+    forDraft: function (draftKey) { return this.all().find(function (item) { return item.draftKey === draftKey; }) || null; },
+    upsert: function (item) {
+      item.state = 'pending';
+      item.error = '';
+      item.errorMessage = '';
+      var q = this.all();
+      var index = q.findIndex(function (entry) { return item.draftKey && entry.draftKey === item.draftKey; });
+      if (index >= 0) {
+        item.id = q[index].id;
+        item.revision = (q[index].revision || 1) + 1;
+        q[index] = Object.assign({}, q[index], item);
+      } else {
+        item.id = String(item.at || Date.now()) + '-' + Math.random().toString(36).slice(2, 8);
+        item.revision = 1;
+        q.push(item);
+      }
+      this.save(q);
+    }
   };
   var sending = false;
+  function updateQueueItem(id, changes) {
+    var q = offlineQueue.all();
+    var index = q.findIndex(function (entry) { return entry.id === id; });
+    if (index < 0) return;
+    q[index] = Object.assign({}, q[index], changes);
+    offlineQueue.save(q);
+  }
   function flushQueue() {
     var q = offlineQueue.all(), tok = offlineToken();
     if (!q.length || sending || !navigator.onLine || !tok) return;
     sending = true;
     var item = q[0], fd = new FormData();
-    item.fields.forEach(function (p) { fd.append(p[0], p[1]); });
-    fetch(item.url, { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'X-Offline-Token': tok } }).then(function (r) {
+    updateQueueItem(item.id, { state: 'sending', error: '', lastAttempt: Date.now() });
+    if (!Array.isArray(item.fields)) {
       sending = false;
-      if (r.ok && !/r=sms(%2F|\/)auth/.test(r.url)) {
-        offlineQueue.save(offlineQueue.all().slice(1));
-        toast((document.documentElement.lang === 'fr' ? 'Envoyé : ' : 'Sent: ') + item.label);
+      updateQueueItem(item.id, { state: 'error', error: 'invalid', errorMessage: document.documentElement.lang === 'fr' ? 'Les données locales sont illisibles.' : 'The saved data could not be read.' });
+      return;
+    }
+    item.fields.forEach(function (p) { fd.append(p[0], p[1]); });
+    fetch(item.url, { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'X-Offline-Token': tok, 'X-Offline-Sync': '1' } }).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (body) { return { response: r, body: body }; });
+    }).then(function (result) {
+      sending = false;
+      var r = result.response, body = result.body;
+      var latest = offlineQueue.all().find(function (entry) { return entry.id === item.id; });
+      if (latest && latest.revision !== item.revision) {
+        updateQueueItem(item.id, { state: 'pending', error: '', errorMessage: '' });
         flushQueue();
-      } else renderQueue(true);
-    }).catch(function () { sending = false; renderQueue(); });
+      } else if (r.ok && body && body.ok === true && !/r=sms(%2F|\/)auth/.test(r.url)) {
+        offlineQueue.save(offlineQueue.all().filter(function (entry) { return entry.id !== item.id; }));
+        if (item.draftKey) { try { localStorage.removeItem(item.draftKey); } catch (e) {} }
+        toast(body.message || ((document.documentElement.lang === 'fr' ? 'Envoyé : ' : 'Sent: ') + item.label));
+        flushQueue();
+      } else {
+        var authRedirect = /r=sms(%2F|\/)auth/.test(r.url);
+        updateQueueItem(item.id, {
+          state: 'error',
+          error: authRedirect ? 'auth' : (r.ok ? 'server' : 'http-' + r.status),
+          errorMessage: body && body.message ? body.message : (authRedirect
+            ? (document.documentElement.lang === 'fr' ? 'Reconnectez-vous pour reprendre la synchronisation.' : 'Sign in again to resume syncing.')
+            : (document.documentElement.lang === 'fr' ? 'Le serveur n’a pas confirmé l’enregistrement. Réessayez.' : 'The server did not confirm the save. Try again.'))
+        });
+      }
+    }).catch(function () {
+      sending = false;
+      var latest = offlineQueue.all().find(function (entry) { return entry.id === item.id; });
+      if (latest && latest.revision !== item.revision) {
+        updateQueueItem(item.id, { state: 'pending', error: '', errorMessage: '' });
+        flushQueue();
+      } else {
+        updateQueueItem(item.id, {
+          state: 'error',
+          error: navigator.onLine ? 'network' : 'offline',
+          errorMessage: document.documentElement.lang === 'fr' ? 'Connexion interrompue. Le formulaire reste sur cet appareil.' : 'Connection interrupted. The form remains on this device.'
+        });
+      }
+    });
   }
-  function renderQueue(needLogin) {
+  function renderQueue() {
     var q = offlineQueue.all(), bar = document.getElementById('edv-queue'), fr = document.documentElement.lang === 'fr';
     if (!q.length) { if (bar) bar.remove(); return; }
-    if (!bar) { bar = document.createElement('div'); bar.id = 'edv-queue'; bar.className = 'edv-queue'; document.body.appendChild(bar); }
-    bar.innerHTML = '<i class="bi bi-cloud-arrow-up"></i> <span>' + q.length + (fr ? ' formulaire(s) en attente d’envoi' : ' form(s) waiting to be sent') + (needLogin ? (fr ? ' — reconnectez-vous' : ' — sign in again') : '') + '</span>' + (navigator.onLine ? '<button type="button">' + (fr ? 'Envoyer' : 'Send now') + '</button>' : '<em>' + (fr ? 'hors ligne' : 'offline') + '</em>');
-    var b = bar.querySelector('button'); if (b) b.onclick = flushQueue;
+    if (!bar) { bar = document.createElement('section'); bar.id = 'edv-queue'; document.body.appendChild(bar); }
+    bar.className = 'edv-queue';
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', fr ? 'Synchronisation hors ligne' : 'Offline sync');
+    bar.setAttribute('aria-live', 'polite');
+    bar.replaceChildren();
+
+    var head = document.createElement('div');
+    head.className = 'edv-queue-head';
+    var title = document.createElement('strong');
+    title.textContent = q.length + (fr ? ' formulaire(s) en attente' : ' form(s) waiting');
+    var connection = document.createElement('span');
+    connection.className = navigator.onLine ? 'edv-queue-connection online' : 'edv-queue-connection offline';
+    connection.textContent = navigator.onLine ? (fr ? 'Connecté' : 'Online') : (fr ? 'Hors ligne' : 'Offline');
+    head.append(title, connection);
+    bar.appendChild(head);
+
+    var list = document.createElement('ul');
+    list.className = 'edv-queue-list';
+    q.forEach(function (item) {
+      var row = document.createElement('li');
+      row.className = 'edv-queue-item';
+      var info = document.createElement('div');
+      info.className = 'edv-queue-info';
+      var label = document.createElement('strong');
+      label.textContent = item.label || (fr ? 'Formulaire enregistré' : 'Saved form');
+      var time = document.createElement('span');
+      time.className = 'edv-queue-time';
+      time.textContent = item.at ? new Date(item.at).toLocaleString(fr ? 'fr-FR' : 'en-GB') : '';
+      info.append(label, time);
+
+      var state = document.createElement('span');
+      state.className = 'edv-queue-state';
+      if (item.state === 'sending') state.textContent = fr ? 'Envoi…' : 'Sending…';
+      else if (item.error === 'auth') state.textContent = fr ? 'Reconnectez-vous' : 'Sign in again';
+      else if (item.error === 'network' || item.error === 'offline') state.textContent = fr ? 'Envoi interrompu' : 'Send interrupted';
+      else if (item.error) state.textContent = fr ? 'Échec de l’envoi' : 'Send failed';
+      else state.textContent = fr ? 'À envoyer' : 'Waiting to send';
+      if (item.error) state.classList.add('is-error');
+      if (item.errorMessage) {
+        var errorMessage = document.createElement('span');
+        errorMessage.className = 'edv-queue-error';
+        errorMessage.textContent = item.errorMessage;
+        info.appendChild(errorMessage);
+      }
+      row.append(info, state);
+      if (item.error && item.page && item.draftKey) {
+        try {
+          var pageUrl = new URL(item.page, location.href);
+          if (pageUrl.origin === location.origin && pageUrl.pathname === location.pathname) {
+            var editLink = document.createElement('a');
+            editLink.href = pageUrl.href;
+            editLink.className = 'edv-queue-edit';
+            editLink.textContent = fr ? 'Corriger' : 'Correct';
+            row.appendChild(editLink);
+          }
+        } catch (e) {}
+      }
+      list.appendChild(row);
+    });
+    bar.appendChild(list);
+
+    var actions = document.createElement('div');
+    actions.className = 'edv-queue-actions';
+    var hint = document.createElement('span');
+    var canSend = !!offlineToken();
+    hint.textContent = navigator.onLine
+      ? (!canSend
+        ? (fr ? 'Reconnectez-vous pour synchroniser les formulaires.' : 'Sign in again to sync these forms.')
+        : (fr ? 'Les formulaires restent en attente jusqu’à confirmation du serveur.' : 'Forms stay queued until the server confirms the save.'))
+      : (fr ? 'La synchronisation reprendra au retour du réseau.' : 'Sync will resume when the connection returns.');
+    actions.appendChild(hint);
+    if (navigator.onLine && canSend) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = fr ? 'Envoyer' : 'Send now';
+      button.disabled = sending;
+      button.addEventListener('click', flushQueue);
+      actions.appendChild(button);
+    }
+    bar.appendChild(actions);
   }
   window.addEventListener('online', function () { renderQueue(); flushQueue(); });
   window.addEventListener('offline', function () { renderQueue(); });

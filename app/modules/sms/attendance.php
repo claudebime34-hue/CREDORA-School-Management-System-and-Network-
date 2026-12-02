@@ -18,7 +18,12 @@ if (is_post() && $a === 'save') {
     if (!can('attendance.take')) abort(403);
     $cls = guard_class_attendance(int_in('class'));
     $date = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)post('date')) ? post('date') : date('Y-m-d');
-    if ($date > date('Y-m-d')) { flash('error', t('You cannot record attendance for a future date.')); back(); }
+    if ($date > date('Y-m-d')) {
+        $message = t('You cannot record attendance for a future date.');
+        offline_sync_reply(false, $message, 422);
+        flash('error', $message);
+        back();
+    }
     $period = int_in('period');
     if ($period) tfind('periods', $period);
     $subject = int_in('subject') ?: null;
@@ -51,6 +56,7 @@ if (is_post() && $a === 'save') {
             if ($changed && $reason === '') throw new DomainException(t('You changed existing attendance. Please give a reason for the change.'));
         });
     } catch (DomainException $e) {
+        offline_sync_reply(false, $e->getMessage(), 422);
         flash('error', $e->getMessage());
         redirect(url('sms/attendance', ['a' => 'take', 'class' => $cls['id'], 'date' => $date, 'period' => $period, 'subject' => $subject]));
     }
@@ -59,7 +65,9 @@ if (is_post() && $a === 'save') {
         $name = (string) val('SELECT CONCAT(first_name, " ", last_name) FROM students WHERE id=?', [$stId]);
         notify_guardians($stId, $st === 'absent' ? t('Absence recorded') : t('Late arrival recorded'), t(':n was marked :s on :d.', ['n' => $name, 's' => t($st), 'd' => fdate($date)]), url('sms/parent', ['a' => 'attendance', 'id' => $stId]), ['email', 'sms']);
     }
-    flash('success', t('Attendance saved for :n students.', ['n' => count($students)]) . ($notifyList ? ' ' . t(':n parent notification(s) sent.', ['n' => count($notifyList)]) : ''));
+    $success = t('Attendance saved for :n students.', ['n' => count($students)]) . ($notifyList ? ' ' . t(':n parent notification(s) sent.', ['n' => count($notifyList)]) : '');
+    offline_sync_reply(true, $success);
+    flash('success', $success);
     redirect(url('sms/attendance', ['a' => 'take', 'class' => $cls['id'], 'date' => $date, 'period' => $period, 'subject' => $subject]));
 }
 

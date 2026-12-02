@@ -9,7 +9,7 @@ function html_head(string $title, string $extraHead = ''): void
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1F47C9">
-<?php if (sms_user() && array_intersect(sms_roles(), ['teacher', 'admin'])): ?><meta name="offline-token" content="<?= e(offline_token()) ?>"><?php endif; ?>
+<?php if (sms_user() && array_intersect(sms_roles(), ['teacher', 'admin', 'parent'])): ?><meta name="offline-token" content="<?= e(offline_token()) ?>"><?php endif; ?>
 <title><?= e($title) ?> · CREDORA</title>
 <script>document.documentElement.classList.add('js'<?= in_app() ? ", 'in-app'" : '' ?>)</script>
 <link rel="manifest" href="manifest.webmanifest">
@@ -85,7 +85,8 @@ function sms_nav(): array
         case 'parent':
             return [
                 $N('My Children', 'sms/dashboard', 'people'), $N('Attendance', 'sms/parent', 'check2-square', ['a' => 'attendance']), $N('Timetable', 'sms/parent', 'calendar3-week', ['a' => 'timetable']),
-                $N('Results', 'sms/parent', 'award', ['a' => 'results']), $N('Assignments', 'sms/parent', 'clipboard-check', ['a' => 'assignments']), $N('Fees', 'sms/parent', 'receipt', ['a' => 'fees']),
+                $N('Results', 'sms/parent', 'award', ['a' => 'results']), $N('Assignments', 'sms/parent', 'clipboard-check', ['a' => 'assignments']), $N('Transport', 'sms/parent', 'bus-front', ['a' => 'transport']), $N('Canteen', 'sms/parent', 'cup-hot', ['a' => 'canteen']), $N('Fees', 'sms/parent', 'receipt', ['a' => 'fees']),
+                $N('Exam preparation', 'sms/exam_prep', 'mortarboard'),
                 $N('Payments', 'sms/parent', 'credit-card', ['a' => 'payments']), $N('Notices', 'sms/comms', 'megaphone'), $N('Calendar', 'sms/calendar', 'calendar-event'), $N('Messages', 'sms/messages', 'chat-dots'),
                 $N('Meetings', 'sms/meetings', 'calendar2-check'), $N('Conduct', 'sms/conduct', 'flag'),
             ];
@@ -93,7 +94,7 @@ function sms_nav(): array
             return [
                 $N('Dashboard', 'sms/dashboard', 'speedometer2'), $N('My Classes', 'sms/teacher', 'easel'), $N('Timetable', 'sms/timetable', 'calendar3-week', ['a' => 'mine']),
                 $N('Attendance', 'sms/attendance', 'check2-square'), $N('Lesson Plans', 'sms/lessons', 'journal-text'), $N('Resources', 'sms/lessons', 'folder2-open', ['kind' => 'resource']),
-                $N('Assignments', 'sms/assignments', 'clipboard-check'), $N('Exams', 'sms/marks', 'pencil-square', ['a' => 'exams']), $N('Marks', 'sms/marks', '123'),
+                $N('Assignments', 'sms/assignments', 'clipboard-check'), $N('Exam preparation', 'sms/exam_prep', 'mortarboard'), $N('Exams', 'sms/marks', 'pencil-square', ['a' => 'exams']), $N('Marks', 'sms/marks', '123'),
                 $N('Parent Communication', 'sms/messages', 'chat-dots'), $N('Meetings', 'sms/meetings', 'calendar2-check'), $N('Conduct', 'sms/conduct', 'flag'), $N('Early warning', 'sms/risk', 'activity'),
                 $N('Leave Requests', 'sms/teacher', 'calendar-x', ['a' => 'leave']),
             ];

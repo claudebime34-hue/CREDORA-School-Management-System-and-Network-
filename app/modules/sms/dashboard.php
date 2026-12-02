@@ -192,9 +192,41 @@ if ($r === 'parent') {
         $rc = one("SELECT average, rank_pos, class_size FROM report_cards WHERE student_id=? AND status='published' ORDER BY generated_at DESC LIMIT 1", [$kid]);
         echo '<div class="col-md-6"><div class="card shadow-sm h-100"><div class="card-body"><div class="d-flex gap-3 align-items-center mb-3">' . avatar($st['photo'], $st['first_name'] . ' ' . $st['last_name'], 52) . '<div><h2 class="h5 mb-0">' . e($st['first_name'] . ' ' . $st['last_name']) . '</h2><div class="small text-muted">' . e($st['cname']) . ' · ' . e($st['admission_no']) . '</div></div></div>';
         echo '<div class="row text-center g-2 mb-3"><div class="col-4"><div class="fw-semibold">' . ($att === null ? '—' : $att . '%') . '</div><div class="x-small text-muted">' . e(t('Attendance')) . '</div></div><div class="col-4"><div class="fw-semibold">' . ($rc ? e($rc['average']) : '—') . '</div><div class="x-small text-muted">' . e(t('Last average')) . '</div></div><div class="col-4"><div class="fw-semibold ' . ($bal > 0 ? 'text-danger' : 'text-success') . '">' . money($bal) . '</div><div class="x-small text-muted">' . e(t('Balance')) . '</div></div></div>';
-        echo '<div class="d-flex flex-wrap gap-2"><a class="btn btn-sm btn-outline-primary" href="' . e(url('sms/parent', ['a' => 'child', 'id' => $kid])) . '">' . e(t('Open profile')) . '</a><a class="btn btn-sm btn-outline-primary" href="' . e(url('sms/parent', ['a' => 'results', 'id' => $kid])) . '">' . e(t('Results')) . '</a>' . ($bal > 0 ? '<a class="btn btn-sm btn-primary" href="' . e(url('sms/parent', ['a' => 'fees', 'id' => $kid])) . '">' . e(t('Pay fees')) . '</a>' : '') . '</div></div></div></div>';
+        echo '<div class="d-flex flex-wrap gap-2"><a class="btn btn-sm btn-outline-primary" href="' . e(url('sms/parent', ['a' => 'child', 'id' => $kid])) . '">' . e(t('Open profile')) . '</a><a class="btn btn-sm btn-outline-primary" href="' . e(url('sms/parent', ['a' => 'results', 'id' => $kid])) . '">' . e(t('Results')) . '</a><a class="btn btn-sm btn-outline-primary" href="' . e(url('sms/parent', ['a' => 'transport', 'id' => $kid])) . '"><i class="bi bi-bus-front me-1"></i>' . e(t('Transport')) . '</a><a class="btn btn-sm btn-outline-primary" href="' . e(url('sms/parent', ['a' => 'canteen', 'id' => $kid])) . '"><i class="bi bi-cup-hot me-1"></i>' . e(t('Canteen')) . '</a><a class="btn btn-sm btn-outline-primary" href="' . e(url('sms/exam_prep', ['student' => $kid])) . '">' . e(t('Prepare for exams')) . '</a>' . ($bal > 0 ? '<a class="btn btn-sm btn-primary" href="' . e(url('sms/parent', ['a' => 'fees', 'id' => $kid])) . '">' . e(t('Pay fees')) . '</a>' : '') . '</div></div></div></div>';
     }
     echo '</div>';
+    $smsCommandsOn = config('sms.driver', 'log') === 'httpsms' && !empty($s['alert_sms'])
+        && trim((string)config('sms.httpsms.api_key', '')) !== ''
+        && trim((string)config('sms.httpsms.from', '')) !== ''
+        && strlen(trim((string)config('sms.httpsms.webhook_secret', ''))) >= 32;
+    $parentPhone = trim((string)(sms_user()['phone'] ?? ''));
+    echo '<div class="card shadow-sm mt-3"><div class="card-body"><h2 class="h6"><i class="bi bi-chat-dots text-primary"></i> ' . e(t('SMS commands for parents')) . '</h2>';
+    if (!$smsCommandsOn) {
+        echo '<div class="alert alert-info small mb-0">' . e(t('SMS commands are not active yet. Your school can enable them with its SMS provider.')) . '</div>';
+    } else {
+        echo '<p class="small text-muted">' . e(t('Request school information by text message from the mobile number saved in your account.')) . '</p>';
+        echo '<div class="row g-2">';
+        $commandRows = lang() === 'fr' ? [
+            ['FRAIS', 'Outstanding fee balance'], ['PAIEMENT', 'Latest payment status and receipt'],
+            ['ABSENCE', 'Absences and late arrivals (last 30 days)'], ['NOTES', 'Latest published report card'],
+        ] : [
+            ['FEES', 'Outstanding fee balance'], ['PAYMENT', 'Latest payment status and receipt'],
+            ['ATTENDANCE', 'Absences and late arrivals (last 30 days)'], ['GRADES', 'Latest published report card'],
+        ];
+        foreach ($commandRows as [$command, $description]) {
+            echo '<div class="col-sm-6"><div class="border rounded p-2 h-100"><code>' . e($command) . '</code><div class="small mt-1">' . e(t($description)) . '</div></div></div>';
+        }
+        $helpCommand = lang() === 'fr' ? 'AIDE' : 'HELP';
+        $stopCommand = lang() === 'fr' ? 'ARRET' : 'STOP';
+        $startCommand = lang() === 'fr' ? 'REPRENDRE' : 'START';
+        $feesCommand = lang() === 'fr' ? 'FRAIS' : 'FEES';
+        echo '</div><div class="small mt-2"><code>' . e($helpCommand) . '</code> · <code>' . e($stopCommand) . '</code> ' . e(t('Pause automatic SMS alerts')) . ' · <code>' . e($startCommand) . '</code> ' . e(t('Resume SMS alerts')) . '</div>';
+        echo '<div class="small text-muted mt-2">' . e(t('If your number is linked to multiple schools, prefix the command with your school code:')) . ' <code>' . e((string)$s['code'] . ' ' . $feesCommand) . '</code></div>';
+        if ($parentPhone === '') echo '<div class="alert alert-warning small mt-3 mb-0">' . e(t('Add a phone number in My account to receive parent SMS replies.')) . ' <a href="' . e(url('sms/profile')) . '">' . e(t('My account')) . '</a></div>';
+        elseif (!$kids) echo '<div class="alert alert-warning small mt-3 mb-0">' . e(t('SMS replies require a child link confirmed by the school.')) . '</div>';
+        else echo '<div class="small text-muted mt-2">' . e(t('The school must confirm your child link before private information can be sent.')) . '</div>';
+    }
+    echo '</div></div>';
     $ann = all("SELECT * FROM announcements WHERE school_id=? AND (audience IN ('all','parents') OR (audience='class' AND class_id IN (SELECT class_id FROM students WHERE id IN (" . in_list($kids) . ")))) ORDER BY created_at DESC LIMIT 5", array_merge([$sid], $kids ?: [0]));
     echo '<div class="card shadow-sm mt-3"><div class="card-body"><h2 class="h6">' . e(t('Latest notices')) . '</h2>';
     if (!$ann) echo empty_state(t('No notices yet.'), 'megaphone');

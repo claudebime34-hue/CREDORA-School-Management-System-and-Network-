@@ -35,14 +35,16 @@ function handle_upload(string $field, string $folder, array $allowed = []): ?arr
 }
 
 /** Signed, expiring URL for a stored file. */
-function file_url(?string $path, int $ttl = 3600): string
+function file_url(?string $path, int $ttl = 3600, bool $download = false): string
 {
     if (!$path) return '';
     $exp = time() + $ttl;
     $exp -= $exp % 600; // stable within 10 min windows so browsers can cache
     $exp += 600;
     $sig = hash_hmac('sha256', $path . '|' . $exp, (string)config('app_key'));
-    return url('file', ['f' => $path, 'e' => $exp, 's' => substr($sig, 0, 32)]);
+    $params = ['f' => $path, 'e' => $exp, 's' => substr($sig, 0, 32)];
+    if ($download) $params['download'] = 1;
+    return url('file', $params);
 }
 
 function serve_file(): never
@@ -56,7 +58,7 @@ function serve_file(): never
     $base = realpath(EDV_ROOT . '/storage/uploads');
     if (!$full || !str_starts_with($full, $base) || !is_file($full)) abort(404);
     $mime = (new finfo(FILEINFO_MIME_TYPE))->file($full) ?: 'application/octet-stream';
-    $inline = preg_match('#^(image|video|audio)/|application/pdf#', $mime);
+    $inline = get('download') !== '1' && preg_match('#^(image|video|audio)/|application/pdf#', $mime);
     header('Content-Type: ' . $mime);
     header('Content-Length: ' . filesize($full));
     header('Cache-Control: private, max-age=600');

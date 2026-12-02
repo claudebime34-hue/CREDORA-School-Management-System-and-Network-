@@ -7,7 +7,7 @@
 $type = (string) get('t', '');
 $id = (int) get('id', 0);
 $code = strtoupper(trim((string) get('c', '')));
-$labels = ['receipt' => t('Payment receipt'), 'student' => t('Student document (ID card or certificate)'), 'staff' => t('Staff ID card'), 'report_card' => t('Report card'), 'transcript' => t('Academic transcript'), 'ticket' => t('Exam hall ticket')];
+$labels = ['receipt' => t('Payment receipt'), 'student' => t('Student document (ID card or certificate)'), 'staff' => t('Staff ID card'), 'report_card' => t('Report card'), 'transcript' => t('Academic transcript'), 'ticket' => t('Exam hall ticket'), 'training' => t('Training completion attestation')];
 $result = null; $rows = [];
 
 if ($type !== '' && isset($labels[$type]) && $id > 0 && strlen($code) === 10) {
@@ -30,6 +30,16 @@ if ($type !== '' && isset($labels[$type]) && $id > 0 && strlen($code) === 10) {
                 $u = one('SELECT u.*, sp.position, sp.staff_no, sc.name school FROM users u LEFT JOIN staff_profiles sp ON sp.user_id=u.id JOIN schools sc ON sc.id=u.school_id WHERE u.id=?', [$id]);
                 if ($u) { $result = $u['status'] === 'active' ? 'ok' : 'warn'; $school = $u['school'];
                     $rows = [[t('Name'), $u['name']], [t('Staff no.'), $u['staff_no'] ?: '—'], [t('Position'), $u['position'] ?: '—'], [t('Status'), $u['status'] === 'active' ? t('Currently employed') : t('No longer active')]]; }
+                break;
+            case 'training':
+                $p = one('SELECT p.*, m.title, m.subject, m.level, m.duration_minutes, m.language, u.name learner, a.name author
+                    FROM training_module_progress p
+                    JOIN training_modules m ON m.id=p.module_id
+                    JOIN platform_users u ON u.id=p.user_id
+                    JOIN platform_users a ON a.id=m.author_id
+                    WHERE p.id=? AND p.completed_at IS NOT NULL AND p.certificate_no IS NOT NULL', [$id]);
+                if ($p) { $result = 'ok'; $school = 'CREDORA Connect';
+                    $rows = [[t('Teacher'), $p['learner']], [t('Training module'), $p['title']], [t('Subject / level'), $p['subject'] . ' · ' . $p['level']], [t('Duration'), (int)$p['duration_minutes'] . ' ' . t('minutes')], [t('Shared by'), $p['author']], [t('Completed on'), fdate($p['completed_at'])], [t('Attestation no.'), $p['certificate_no']]]; }
                 break;
             case 'ticket':
                 $c = one('SELECT oc.*, s.first_name, s.last_name, s.status sstatus, x.name xname, x.centre_name, x.session_year, r.name room, sc.name school FROM off_candidates oc JOIN students s ON s.id=oc.student_id JOIN off_exams x ON x.id=oc.off_exam_id LEFT JOIN rooms r ON r.id=oc.room_id JOIN schools sc ON sc.id=oc.school_id WHERE oc.id=?', [$id]);

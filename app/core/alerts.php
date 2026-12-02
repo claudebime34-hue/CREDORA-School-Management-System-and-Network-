@@ -11,14 +11,16 @@
 // ---------------------------------------------------------------------
 
 /** Queue one outgoing alert. $recipient: phone number (sms/whatsapp) or "kind:userId" (push). */
-function alert_queue(string $channel, string $recipient, string $title, string $body, ?string $link = null, ?string $userKind = null, ?int $userId = null): void
+function alert_queue(string $channel, string $recipient, string $title, string $body, ?string $link = null, ?string $userKind = null, ?int $userId = null, ?int $schoolId = null): bool
 {
     try {
         insert('notification_outbox', ['channel' => $channel, 'recipient' => mb_substr($recipient, 0, 160), 'subject' => mb_substr($title, 0, 200), 'body' => $body, 'link' => $link ? mb_substr($link, 0, 255) : null,
-            'user_kind' => $userKind, 'user_id' => $userId, 'status' => 'queued', 'school_id' => $_SESSION['sms_school'] ?? null]);
+            'user_kind' => $userKind, 'user_id' => $userId, 'status' => 'queued', 'school_id' => $schoolId ?? ($_SESSION['sms_school'] ?? null)]);
         $GLOBALS['EDV_ALERTS_QUEUED'] = true;
+        return true;
     } catch (Throwable $e) {
         log_line('error.log', 'alert_queue: ' . $e->getMessage());
+        return false;
     }
 }
 

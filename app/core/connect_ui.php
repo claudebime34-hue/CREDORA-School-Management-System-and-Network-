@@ -15,6 +15,7 @@ function connect_menu_items(?array $u): array
         $I('My Applications', 'careers/applications', 'send-check-fill', '#0D9488'),
         $I('CV Builder', 'careers/cv', 'file-earmark-person-fill', '#16A34A'),
         $I('Mentoring', 'connect/mentoring', 'mortarboard-fill', '#0891B2'),
+        $I('Teacher training', 'connect/training', 'journal-bookmark-fill', '#0F766E'),
         $I('Events & Training', 'connect/events', 'calendar-event-fill', '#E11D48'),
         $I('Resources', 'connect/resources', 'folder-fill', '#CA8A04'),
         $I('Saved', 'connect/feed', 'bookmark-fill', '#7C3AED', ['view' => 'saved']),
@@ -118,7 +119,7 @@ function connect_layout_start(string $title): void
   <?php endif; ?>
   <main id="main" class="cx-main">
     <?php
-    $own = ['connect/feed' => true, 'connect/profile' => get('a', '') !== 'edit', 'connect/post' => true, 'careers/institution' => get('a', '') !== 'edit', 'careers/jobs' => get('a', '') === 'view', 'connect/stories' => true, 'connect/groups' => true, 'connect/pages' => true, 'careers/cv' => get('a', '') !== 'letter', 'connect/events' => get('a', '') === 'view', 'connect/resources' => get('a', '') === 'view', 'connect/menu' => true];
+    $own = ['connect/feed' => true, 'connect/profile' => get('a', '') !== 'edit', 'connect/post' => true, 'careers/institution' => get('a', '') !== 'edit', 'careers/jobs' => get('a', '') === 'view', 'connect/stories' => true, 'connect/groups' => true, 'connect/pages' => true, 'careers/cv' => get('a', '') !== 'letter', 'connect/events' => get('a', '') === 'view', 'connect/resources' => get('a', '') === 'view', 'connect/training' => true, 'connect/menu' => true];
     if (empty($own[$cur])) echo '<h1 class="cx-page-title">' . e($title) . '</h1>';
     echo flash_html();
 }

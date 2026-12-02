@@ -5,6 +5,7 @@ $me = require_pu();
 $uid = (int)$me['id'];
 $a = action();
 $cats = ['subject' => 'Subject', 'level' => 'Level', 'region' => 'Region', 'interest' => 'Professional interest'];
+$purposes = ['community' => 'Community', 'mentorship' => 'Mentoring circle'];
 
 function membership(int $gid, int $uid): ?array
 {
@@ -29,9 +30,13 @@ if (is_post()) {
         if (mb_strlen($name) < 3) { flash('error', t('Give the group a name.')); back(); }
         $slug = slugify($name);
         while (val('SELECT 1 FROM communities WHERE slug=?', [$slug])) $slug .= '-' . random_int(10, 99);
+        $purpose = in_array(post('purpose'), ['community', 'mentorship'], true) ? post('purpose') : 'community';
+        $category = in_array(post('category'), ['subject', 'level', 'region', 'interest'], true) ? post('category') : 'interest';
+        $tag = mb_substr(trim((string)post('tag')), 0, 80);
+        if ($purpose === 'mentorship' && (!in_array($category, ['subject', 'level'], true) || $tag === '')) { flash('error', t('For a mentoring circle, choose a subject or level and add its label.')); back(); }
         $cover = null;
         try { $cover = handle_upload('cover', 'covers', ['jpg', 'jpeg', 'png', 'webp'])['path'] ?? null; } catch (RuntimeException $e) { flash('error', $e->getMessage()); back(); }
-        $gid = insert('communities', ['name' => $name, 'slug' => $slug, 'description' => mb_substr((string)post('description'), 0, 2000), 'privacy' => in_array(post('privacy'), ['public', 'private', 'invite'], true) ? post('privacy') : 'public', 'category' => in_array(post('category'), ['subject', 'level', 'region', 'interest'], true) ? post('category') : 'interest', 'tag' => mb_substr((string)post('tag'), 0, 80), 'cover' => $cover, 'owner_id' => $uid]);
+        $gid = insert('communities', ['name' => $name, 'slug' => $slug, 'description' => mb_substr((string)post('description'), 0, 2000), 'privacy' => in_array(post('privacy'), ['public', 'private', 'invite'], true) ? post('privacy') : 'public', 'purpose' => $purpose, 'category' => $category, 'tag' => $tag, 'cover' => $cover, 'owner_id' => $uid]);
         insert('community_members', ['community_id' => $gid, 'user_id' => $uid, 'role' => 'owner']);
         audit('connect.group_create', 'community', $gid);
         redirect(url('connect/groups', ['a' => 'view', 'id' => $gid]));
@@ -44,7 +49,11 @@ if (is_post()) {
             if (!is_mod($gid, $uid)) abort(403);
             $d = ['name' => mb_substr(trim((string)post('name')), 0, 160) ?: $g['name'], 'description' => mb_substr((string)post('description'), 0, 2000), 'tag' => mb_substr((string)post('tag'), 0, 80)];
             if ((int)$g['owner_id'] === $uid && in_array(post('privacy'), ['public', 'private', 'invite'], true)) $d['privacy'] = post('privacy');
+            if ((int)$g['owner_id'] === $uid && in_array(post('purpose'), ['community', 'mentorship'], true)) $d['purpose'] = post('purpose');
             if (in_array(post('category'), ['subject', 'level', 'region', 'interest'], true)) $d['category'] = post('category');
+            $nextPurpose = $d['purpose'] ?? $g['purpose'];
+            $nextCategory = $d['category'] ?? $g['category'];
+            if ($nextPurpose === 'mentorship' && (!in_array($nextCategory, ['subject', 'level'], true) || trim((string)$d['tag']) === '')) { flash('error', t('For a mentoring circle, choose a subject or level and add its label.')); back(); }
             try { if ($up = handle_upload('cover', 'covers', ['jpg', 'jpeg', 'png', 'webp'])) $d['cover'] = $up['path']; } catch (RuntimeException $e) { flash('error', $e->getMessage()); back(); }
             update('communities', $d, 'id=?', [$gid]);
             audit('connect.group_edit', 'community', $gid);
@@ -130,12 +139,12 @@ if ($a === 'view') {
         echo '<div class="modal fade cx-modal" id="gedit" tabindex="-1" aria-hidden="true"><div class="modal-dialog modal-dialog-centered"><form method="post" enctype="multipart/form-data" action="' . e(url('connect/groups', ['a' => 'edit'])) . '" class="modal-content">' . csrf_field() . '<input type="hidden" name="id" value="' . (int)$g['id'] . '"><div class="modal-header"><h2 class="modal-title h5">' . e(t('Edit group')) . '</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="' . e(t('Close')) . '"></button></div><div class="modal-body">'
             . '<label class="form-label">' . e(t('Name')) . '</label><input class="form-control mb-2" name="name" value="' . e($g['name']) . '" required>'
             . '<label class="form-label">' . e(t('Description')) . '</label><textarea class="form-control mb-2" name="description" rows="3">' . e($g['description']) . '</textarea>'
-            . '<div class="row g-2 mb-2"><div class="col-6"><label class="form-label">' . e(t('Category')) . '</label><select class="form-select" name="category">' . sel(array_map('t', $cats), $g['category'], false) . '</select></div><div class="col-6"><label class="form-label">' . e(t('Topic')) . '</label><input class="form-control" name="tag" value="' . e($g['tag']) . '"></div></div>'
+            . '<div class="row g-2 mb-2"><div class="col-6"><label class="form-label">' . e(t('Group purpose')) . '</label><select class="form-select" name="purpose">' . sel(array_map('t', $purposes), $g['purpose'], false) . '</select></div><div class="col-6"><label class="form-label">' . e(t('Category')) . '</label><select class="form-select" name="category">' . sel(array_map('t', $cats), $g['category'], false) . '</select></div><div class="col-12"><label class="form-label">' . e(t('Subject or level label')) . '</label><input class="form-control" name="tag" value="' . e($g['tag']) . '"></div></div>'
             . ((int)$g['owner_id'] === $uid ? '<label class="form-label">' . e(t('Privacy')) . '</label><select class="form-select mb-2" name="privacy">' . sel(['public' => t('Public'), 'private' => t('Private (approval)'), 'invite' => t('Invite-only')], $g['privacy'], false) . '</select>' : '')
             . '<label class="form-label">' . e(t('Cover photo')) . '</label><input class="form-control" type="file" name="cover" accept="image/*"></div><div class="modal-footer"><button class="btn btn-primary w-100">' . e(t('Save')) . '</button></div></form></div></div>';
     }
     if (!$canSee) { echo '<div class="cx-card p-4 text-center"><i class="bi bi-lock-fill fs-1 text-muted"></i><h2 class="h5 mt-2">' . e(t('This group is private')) . '</h2><p class="text-muted mb-0">' . e(t('Join this group to view or take part in the discussions.')) . '</p></div>'; connect_layout_end(); exit; }
-    $about = '<div class="cx-card cx-side-card"><h2 class="h6 fw-bold">' . e(t('About')) . '</h2>' . ($g['description'] ? '<p class="small" style="white-space:pre-wrap">' . e($g['description']) . '</p>' : '') . '<div class="small mb-1">' . privacy_label($g['privacy']) . '</div><div class="small text-muted mb-1">' . e($g['privacy'] === 'public' ? t('Anyone can see who’s in the group and what they post.') : t('Only members can see who’s in the group and what they post.')) . '</div><div class="small"><i class="bi bi-tag-fill"></i> ' . e(t($cats[$g['category']] ?? '')) . '</div><div class="small text-muted mt-1"><i class="bi bi-clock-history"></i> ' . e(t('Created :d', ['d' => fdate($g['created_at'])])) . '</div></div>';
+    $about = '<div class="cx-card cx-side-card"><h2 class="h6 fw-bold">' . e(t('About')) . '</h2>' . ($g['description'] ? '<p class="small" style="white-space:pre-wrap">' . e($g['description']) . '</p>' : '') . ($g['purpose'] === 'mentorship' ? '<span class="chip mb-2"><i class="bi bi-mortarboard-fill me-1"></i>' . e(t('Mentoring circle')) . '</span>' : '') . '<div class="small mb-1">' . privacy_label($g['privacy']) . '</div><div class="small text-muted mb-1">' . e($g['privacy'] === 'public' ? t('Anyone can see who’s in the group and what they post.') : t('Only members can see who’s in the group and what they post.')) . '</div><div class="small"><i class="bi bi-tag-fill"></i> ' . e(t($cats[$g['category']] ?? '')) . ($g['tag'] ? ' · ' . e($g['tag']) : '') . '</div><div class="small text-muted mt-1"><i class="bi bi-clock-history"></i> ' . e(t('Created :d', ['d' => fdate($g['created_at'])])) . '</div></div>';
     if ($tab === 'about') { echo '<div class="cx-narrow">' . $about . '</div>'; connect_layout_end(); exit; }
     if ($tab === 'members') {
         $mem = all('SELECT cm.*, u.name FROM community_members cm JOIN platform_users u ON u.id=cm.user_id WHERE cm.community_id=? ORDER BY FIELD(cm.status,"pending","active","invited","banned"), FIELD(cm.role,"owner","moderator","member"), u.name', [$g['id']]);
@@ -175,6 +184,7 @@ if ($a === 'view') {
 /* ---------- Groups home ---------- */
 $tab = in_array(get('tab'), ['feed', 'discover', 'mine'], true) ? get('tab') : 'feed';
 $cat = array_key_exists((string)get('cat'), $cats) ? get('cat') : '';
+$purpose = in_array((string)get('purpose'), ['community', 'mentorship'], true) ? (string)get('purpose') : '';
 $q = trim((string)get('q', ''));
 $mine = all("SELECT g.*, (SELECT COUNT(*) FROM community_members m2 WHERE m2.community_id=g.id AND m2.status='active') n FROM communities g JOIN community_members m ON m.community_id=g.id AND m.user_id=? AND m.status='active' ORDER BY g.name", [$uid]);
 connect_layout_start(t('Groups'));
@@ -182,12 +192,12 @@ echo '<div class="cx-section-head"><h1 class="cx-page-title mb-0">' . e(t('Group
 echo '<nav class="cx-chips">';
 foreach (['feed' => 'Your feed', 'discover' => 'Discover', 'mine' => 'Your groups'] as $k => $l) echo '<a class="cx-chip' . ($tab === $k ? ' active' : '') . '" href="' . e(url('connect/groups', ['tab' => $k])) . '">' . e(t($l)) . '</a>';
 echo '</nav>';
-$card = function (array $g) use ($uid): string {
+$card = function (array $g) use ($uid, $cats): string {
     $m = membership((int)$g['id'], $uid);
     $btn = $m && $m['status'] === 'active' ? '<a class="btn cx-btn-grey w-100" href="' . e(url('connect/groups', ['a' => 'view', 'id' => $g['id']])) . '">' . e(t('View group')) . '</a>'
         : ($m && $m['status'] === 'pending' ? '<span class="btn cx-btn-grey w-100 disabled">' . e(t('Request pending')) . '</span>'
         : post_button(url('connect/groups', ['a' => 'join']), e($g['privacy'] === 'public' ? t('Join group') : t('Request to join')), 'btn-primary-soft w-100', '', ['id' => $g['id']]));
-    return '<div class="cx-card cx-gcard"><a class="cx-gcard-cover" href="' . e(url('connect/groups', ['a' => 'view', 'id' => $g['id']])) . '" style="' . ($g['cover'] ? 'background-image:url(' . e(file_url($g['cover'])) . ')' : 'background:linear-gradient(120deg,hsl(' . (crc32($g['name']) % 360) . ' 70% 42%),#1F47C9)') . '"></a><div class="cx-gcard-body"><a class="fw-bold text-reset" href="' . e(url('connect/groups', ['a' => 'view', 'id' => $g['id']])) . '">' . e($g['name']) . '</a><div class="small text-muted">' . privacy_label($g['privacy']) . ' · ' . (int)$g['n'] . ' ' . e(t('members')) . '</div>' . ($g['description'] ? '<div class="small mt-1 cx-clamp2">' . e($g['description']) . '</div>' : '') . '<div class="mt-auto pt-2">' . str_replace('d-inline', 'd-block', $btn) . '</div></div></div>';
+    return '<div class="cx-card cx-gcard"><a class="cx-gcard-cover" href="' . e(url('connect/groups', ['a' => 'view', 'id' => $g['id']])) . '" style="' . ($g['cover'] ? 'background-image:url(' . e(file_url($g['cover'])) . ')' : 'background:linear-gradient(120deg,hsl(' . (crc32($g['name']) % 360) . ' 70% 42%),#1F47C9)') . '"></a><div class="cx-gcard-body">' . ($g['purpose'] === 'mentorship' ? '<span class="chip mb-2"><i class="bi bi-mortarboard-fill me-1"></i>' . e(t('Mentoring circle')) . '</span>' : '') . '<a class="fw-bold text-reset" href="' . e(url('connect/groups', ['a' => 'view', 'id' => $g['id']])) . '">' . e($g['name']) . '</a><div class="small text-muted">' . e(t($cats[$g['category']] ?? '')) . ($g['tag'] ? ' · ' . e($g['tag']) : '') . ' · ' . (int)$g['n'] . ' ' . e(t('members')) . '</div>' . ($g['description'] ? '<div class="small mt-1 cx-clamp2">' . e($g['description']) . '</div>' : '') . '<div class="mt-auto pt-2">' . str_replace('d-inline', 'd-block', $btn) . '</div></div></div>';
 };
 if ($tab === 'feed') {
     echo '<div class="cx-feed-grid"><div class="cx-feed">';
@@ -207,10 +217,11 @@ if ($tab === 'feed') {
 } else {
     $where = "g.privacy<>'invite'";
     $args = [];
+    if ($purpose !== '') { $where .= ' AND g.purpose=?'; $args[] = $purpose; }
     if ($cat) { $where .= ' AND g.category=?'; $args[] = $cat; }
     if ($q !== '') { $where .= ' AND (g.name LIKE ? OR g.description LIKE ? OR g.tag LIKE ?)'; array_push($args, "%$q%", "%$q%", "%$q%"); }
     $all = all("SELECT g.*, (SELECT COUNT(*) FROM community_members m WHERE m.community_id=g.id AND m.status='active') n FROM communities g WHERE $where ORDER BY n DESC LIMIT 60", $args);
-    echo '<form class="cx-filter" action="index.php"><input type="hidden" name="r" value="connect/groups"><input type="hidden" name="tab" value="discover"><div class="cx-search wide"><i class="bi bi-search"></i><input name="q" value="' . e($q) . '" placeholder="' . e(t('Search groups')) . '"></div><select class="form-select" name="cat" onchange="this.form.submit()">' . sel(array_map('t', $cats), $cat, true, t('All categories')) . '</select></form><div class="cx-grid3">';
+    echo '<form class="cx-filter" action="index.php"><input type="hidden" name="r" value="connect/groups"><input type="hidden" name="tab" value="discover"><div class="cx-search wide"><i class="bi bi-search"></i><input name="q" value="' . e($q) . '" placeholder="' . e(t('Search groups')) . '"></div><select class="form-select" name="purpose" onchange="this.form.submit()">' . sel(array_map('t', $purposes), $purpose, true, t('All group types')) . '</select><select class="form-select" name="cat" onchange="this.form.submit()">' . sel(array_map('t', $cats), $cat, true, t('All categories')) . '</select></form><div class="cx-grid3">';
     foreach ($all as $g) echo $card($g);
     echo '</div>';
     if (!$all) echo '<div class="cx-card p-3">' . empty_state(t('No groups found.'), 'collection') . '</div>';
@@ -218,7 +229,9 @@ if ($tab === 'feed') {
 echo '<div class="modal fade cx-modal" id="gnew" tabindex="-1" aria-hidden="true"><div class="modal-dialog modal-dialog-centered modal-fullscreen-sm-down"><form method="post" enctype="multipart/form-data" action="' . e(url('connect/groups', ['a' => 'create'])) . '" class="modal-content">' . csrf_field() . '<div class="modal-header"><h2 class="modal-title h5 w-100 text-center">' . e(t('Create group')) . '</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="' . e(t('Close')) . '"></button></div><div class="modal-body">'
     . '<input class="form-control form-control-lg mb-2" name="name" placeholder="' . e(t('Group name')) . '" required>'
     . '<select class="form-select mb-2" name="privacy">' . sel(['public' => '🌐 ' . t('Public — anyone can see posts'), 'private' => '🔒 ' . t('Private — members approved by admins'), 'invite' => '✉️ ' . t('Invite-only')], 'public', false) . '</select>'
+    . '<select class="form-select mb-2" name="purpose">' . sel(array_map('t', $purposes), 'community', false) . '</select>'
+    . '<div class="small text-muted mb-2">' . e(t('Mentoring circles are grouped by subject or level. Add a matching topic label.')) . '</div>'
     . '<textarea class="form-control mb-2" name="description" rows="3" placeholder="' . e(t('What is this group about?')) . '"></textarea>'
-    . '<div class="row g-2 mb-2"><div class="col-6"><select class="form-select" name="category">' . sel(array_map('t', $cats), 'subject', false) . '</select></div><div class="col-6"><input class="form-control" name="tag" placeholder="' . e(t('e.g. Mathematics')) . '"></div></div>'
+    . '<div class="row g-2 mb-2"><div class="col-6"><select class="form-select" name="category">' . sel(array_map('t', $cats), 'subject', false) . '</select></div><div class="col-6"><input class="form-control" name="tag" placeholder="' . e(t('e.g. Mathematics or Primary')) . '"></div></div>'
     . '<label class="form-label small">' . e(t('Cover photo (optional)')) . '</label><input class="form-control" type="file" name="cover" accept="image/*"></div><div class="modal-footer"><button class="btn btn-primary w-100">' . e(t('Create')) . '</button></div></form></div></div>';
 connect_layout_end();

@@ -92,6 +92,8 @@ The three are linked by **My School**, a single sign-on gateway (OpenID Connect 
 - Register whole classes in one click, with automatic **candidate numbering**.
 - Subjects per candidate, the **paper timetable**, and **automatic seating** across rooms (alphabetical, by number, or mixing classes so neighbours are from different classes).
 - PDFs: **registration list**, **exam timetable**, **seating plan per room**, and **hall tickets** with photo, seat and a verification link (plus a CSV export for board systems).
+- **Exam preparation workspace:** teachers publish original quizzes and practice papers linked to an exam track, subject, class, topic and the syllabus/textbook reference they use. QCM answers are auto-corrected; written answers and paper solutions go to a teacher correction queue; missed topics are shown to the learner’s parent.
+- **Works with weak or absent internet:** parents can cache each quiz or paper page and any attached PDF on the device, answer offline, then sync the attempt when the connection returns.
 
 ### 🧭 Student welfare
 - **Conduct and discipline:** incident records with categories, severity and points, parent alerts, and a conduct grade on the report card.
@@ -106,12 +108,13 @@ The three are linked by **My School**, a single sign-on gateway (OpenID Connect 
 ### 🏢 School operations
 - **Library:** catalogue, loans and returns, overdue reminders.
 - **Transport:** bus routes, stops, pick-up times, riders and capacity.
-- **Canteen:** weekly menus and meal plans.
+- **Canteen:** weekly menus and meal plans; parents can see the upcoming menu, their child’s active plan and dietary notes.
 - **Inventory:** stock in and out, counts, and low-stock alerts.
 
 ### 🔔 Notifications: app, SMS, WhatsApp, email
 - **Push notifications** to the Android apps (Firebase Cloud Messaging) and to browsers (Web Push with VAPID), even when the app is closed.
 - **SMS** through [httpSMS](https://httpsms.com) (the school’s own Android phone and SIM, cheapest locally), Africa’s Talking or Twilio.
+- **Parent SMS self-service** through httpSMS: `AIDE` / `HELP`, `FRAIS` / `FEES`, `PAIEMENT` / `PAYMENT` for the latest transaction, `ABSENCE` / `ATTENDANCE`, and `NOTES` / `GRADES` for the latest published report card. Parents can send `STOP` / `ARRET` to pause automatic SMS alerts and `START` / `REPRENDRE` to resume them; requested replies such as `FRAIS` remain available. Replies are limited to the registered phone numbers of active parent accounts with a confirmed child link. If a number is linked to more than one school, include the school code (for example, `CODE FRAIS`).
 - **WhatsApp** through the Meta WhatsApp Cloud API (approved template) or Twilio.
 - Each parent chooses their channels. Messages go through a **background queue with retries** and a **delivery log** the school can check.
 
@@ -120,6 +123,7 @@ The three are linked by **My School**, a single sign-on gateway (OpenID Connect 
 - WhatsApp-style **stories**, **groups**, **pages**, **events and training**, and a **resource library** (free or paid).
 - **Live chat** with typing indicator, online presence and read receipts.
 - **Skill endorsements** from connections, and **mentoring**: experienced teachers offer to mentor, and newcomers request it.
+- **Continuing professional development:** teachers share short downloadable PDF modules by subject and level, join dedicated mentoring circles, and print a QR-verifiable attestation after recording module completion.
 - **Connect Pro** plans and billing, and a full **notification centre**.
 
 ### 💼 CREDORA Careers
@@ -209,6 +213,7 @@ php cron.php
 | `default_language` | `en` or `fr` |
 | `mail.driver` | `log` (writes `storage/logs/mail.log`) or `mail` |
 | `sms.driver` | `log` (test) · `httpsms` (your Android phone + SIM) · `africastalking` · `twilio` |
+| `sms.httpsms.webhook_secret` | httpSMS webhook signing key used to verify incoming SMS requests (at least 32 characters) |
 | `whatsapp.driver` | `log` · `meta` (WhatsApp Cloud API, approved template) · `twilio` |
 | `push.fcm_service_account` | Path to the Firebase service-account JSON, for push to the Android apps. Keep it outside the web root |
 | `payments.mode` | `simulate` (full offline flow, no money moves) · `sandbox` · `live` (Campay) |
@@ -216,6 +221,12 @@ php cron.php
 | `ai.provider` | `none` · `openai` (any compatible endpoint) · `anthropic` |
 | `solver.engine` | `php` (built-in) or `ortools`, with automatic fall-back to `php` |
 | `security.*` | Login lockout, idle timeout, My School launch-token lifetime |
+
+To enable parent SMS self-service, set `sms.driver` to `httpsms`, configure `sms.httpsms.api_key`, `sms.httpsms.from`, and `sms.httpsms.webhook_secret`, then register the callback `BASE_URL/index.php?r=api/parent_sms_webhook` in httpSMS for the `message.phone.received` event and the school phone. Use the same signing key in both places, and enable **Send SMS alerts** in the school settings. For existing databases, run `php database/migrate_parent_sms_2026.php` once (and `php database/migrate_features_2026.php` first if the notification feature migration has not been applied). httpSMS sends a signed Bearer JWT and a CloudEvent JSON payload; CREDORA validates the signature and deduplicates each message before replying. ([httpSMS webhook setup](https://docs.httpsms.com/webhooks/introduction), [event payload](https://docs.httpsms.com/webhooks/events))
+
+For existing databases that already use official exams, create the exam-preparation progress, quiz and correction tables with `php database/migrate_exam_prep_2026.php`. New installs also create these tables from `database/schema.sql`.
+
+For existing databases, enable Connect teacher-development modules and mentoring-circle labels with `php database/migrate_teacher_training_2026.php`. New installs create these tables and fields from `database/schema.sql`.
 
 To test SMS or WhatsApp delivery after entering your provider keys:
 ```bash

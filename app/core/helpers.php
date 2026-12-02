@@ -123,6 +123,16 @@ function offline_token_ok(string $t): bool
     return false;
 }
 
+/** Return a machine-readable acknowledgement for an offline form replay. */
+function offline_sync_reply(bool $ok, string $message, int $status = 200): void
+{
+    if (($_SERVER['HTTP_X_OFFLINE_SYNC'] ?? '') !== '1') return;
+    http_response_code($status);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode(['ok' => $ok, 'message' => $message], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+}
+
 function csrf_check(): void
 {
     if (!empty($_SERVER['HTTP_X_OFFLINE_TOKEN']) && offline_token_ok((string) $_SERVER['HTTP_X_OFFLINE_TOKEN'])) return;

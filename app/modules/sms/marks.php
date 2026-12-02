@@ -32,7 +32,12 @@ if (is_post() && in_array($a, ['save', 'submit'], true)) {
     $sub = tfind('subjects', int_in('subject'));
     if (!teacher_has((int)$cls['id'], (int)$sub['id'])) { guard_marks((int)$cls['id'], (int)$sub['id']); abort(403); }
     $rs = rs_get((int)$exam['id'], (int)$cls['id'], (int)$sub['id']);
-    if (!in_array($rs['status'], ['draft', 'returned'], true)) { flash('error', t('This mark sheet is :s and can no longer be edited. Ask an administrator to reopen it.', ['s' => t($rs['status'])])); back(); }
+    if (!in_array($rs['status'], ['draft', 'returned'], true)) {
+        $message = t('This mark sheet is :s and can no longer be edited. Ask an administrator to reopen it.', ['s' => t($rs['status'])]);
+        offline_sync_reply(false, $message, 409);
+        flash('error', $message);
+        back();
+    }
     $max = (float)$exam['max_mark'];
     $students = array_map('intval', array_column(all("SELECT id FROM students WHERE school_id=? AND class_id=? AND status='active'", [$sid, $cls['id']]), 'id'));
     $scores = (array)($_POST['score'] ?? []);
@@ -63,7 +68,9 @@ if (is_post() && in_array($a, ['save', 'submit'], true)) {
             }
         }
     });
-    if ($errors) { flash('error', t(':n mark(s) were outside 0–:m and were not saved.', ['n' => count($errors), 'm' => $max])); }
+    $errorMessage = $errors ? t(':n mark(s) were outside 0–:m and were not saved.', ['n' => count($errors), 'm' => $max]) : '';
+    if ($errors && $a === 'save') offline_sync_reply(false, $errorMessage, 422);
+    if ($errors) flash('error', $errorMessage);
     if ($a === 'submit' && !$errors) {
         $missing = (int) val("SELECT COUNT(*) FROM students s WHERE s.school_id=? AND s.class_id=? AND s.status='active' AND NOT EXISTS (SELECT 1 FROM marks m WHERE m.student_id=s.id AND m.exam_id=? AND m.subject_id=? AND (m.score IS NOT NULL OR m.comment='ABS'))", [$sid, $cls['id'], $exam['id'], $sub['id']]);
         if ($missing) { flash('error', t(':n student(s) have no mark. Enter a score or ABS for every student before submitting.', ['n' => $missing])); back(); }
@@ -72,7 +79,11 @@ if (is_post() && in_array($a, ['save', 'submit'], true)) {
         $admins = array_column(all("SELECT u.id FROM users u JOIN user_roles r ON r.user_id=u.id AND r.role='admin' WHERE u.school_id=?", [$sid]), 'id');
         notify_many('sms', $admins, t('Marks submitted for approval'), $exam['name'] . ' · ' . $cls['name'] . ' · ' . $sub['name'], url('sms/results', ['a' => 'sheet', 'id' => $rs['id']]));
         flash('success', t('Mark sheet submitted for approval.'));
-    } elseif (!$errors) flash('success', t('Draft saved (:n change(s)).', ['n' => $changes]));
+    } elseif (!$errors) {
+        $success = t('Draft saved (:n change(s)).', ['n' => $changes]);
+        if ($a === 'save') offline_sync_reply(true, $success);
+        flash('success', $success);
+    }
     redirect(url('sms/marks', ['a' => 'enter', 'exam' => $exam['id'], 'class' => $cls['id'], 'subject' => $sub['id']]));
 }
 

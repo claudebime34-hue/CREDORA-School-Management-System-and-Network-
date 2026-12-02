@@ -46,6 +46,31 @@ if (is_post()) {
         audit('finance.online_payment_initiated', 'payment', $pid, 'success', ['amount' => $amount, 'operator' => $init['operator']]);
         redirect(url('sms/parent', ['a' => 'pay_wait', 'pid' => $pid]));
     }
+    if ($a === 'prep_step') {
+        $st = pick_child($kids);
+        $paperId = int_in('paper');
+        $step = (string)post('step');
+        $done = (int)post('done') === 1;
+        if (!$st || !in_array($step, ['review', 'practice', 'correct'], true)) abort(404);
+        $paper = one("SELECT p.id, p.off_exam_id, p.subject_id, oc.subjects
+            FROM off_candidates oc
+            JOIN students st ON st.id=oc.student_id AND st.school_id=oc.school_id
+            JOIN off_exams x ON x.id=oc.off_exam_id AND x.school_id=oc.school_id
+            JOIN off_papers p ON p.off_exam_id=x.id AND p.school_id=x.school_id
+            WHERE oc.student_id=? AND oc.school_id=? AND p.id=? AND p.date>=CURDATE() AND x.session_year>=YEAR(CURDATE())",
+            [$st['id'], $sid, $paperId]);
+        $subjects = array_map('intval', json_decode((string)($paper['subjects'] ?? ''), true) ?: []);
+        if (!$paper || ($paper['subject_id'] && !in_array((int)$paper['subject_id'], $subjects, true))) abort(404);
+        if ($done) {
+            q('INSERT INTO exam_prep_progress (school_id, off_exam_id, off_paper_id, student_id, step_key, completed_by) VALUES (?,?,?,?,?,?) ON DUPLICATE KEY UPDATE completed_by=VALUES(completed_by), completed_at=CURRENT_TIMESTAMP',
+                [$sid, $paper['off_exam_id'], $paperId, $st['id'], $step, uid()]);
+        } else {
+            q('DELETE FROM exam_prep_progress WHERE school_id=? AND off_paper_id=? AND student_id=? AND step_key=?', [$sid, $paperId, $st['id'], $step]);
+        }
+        audit('exam.preparation_step_updated', 'off_paper', $paperId, 'success', ['step' => $step, 'completed' => $done]);
+        flash('success', t($done ? 'Preparation step saved.' : 'Preparation step unchecked.'));
+        redirect(url('sms/parent', ['a' => 'prep', 'id' => $st['id']]));
+    }
 }
 
 if ($a === 'pay_wait') {
@@ -72,9 +97,10 @@ if ($a === 'pay_wait') {
 }
 
 $st = pick_child($kids);
-$titles = ['index' => 'My Children', 'child' => 'Profile', 'attendance' => 'Attendance', 'timetable' => 'Timetable', 'results' => 'Results', 'assignments' => 'Assignments', 'fees' => 'Fees', 'payments' => 'Payments'];
+$titles = ['index' => 'My Children', 'child' => 'Profile', 'attendance' => 'Attendance', 'timetable' => 'Timetable', 'transport' => 'Transport', 'canteen' => 'Canteen', 'results' => 'Results', 'assignments' => 'Assignments', 'prep' => 'Exam preparation', 'fees' => 'Fees', 'payments' => 'Payments'];
 if (!isset($titles[$a])) abort(404);
 if ($a === 'index') redirect(url('sms/dashboard'));
+if ($a === 'prep') redirect(url('sms/exam_prep', ['student' => $st['id'] ?? 0]));
 sms_layout_start(t($titles[$a]), $st ? $st['first_name'] . ' ' . $st['last_name'] : '');
 if (!$st) { echo empty_state(t('No verified children are linked to your account yet. Please contact the school.'), 'people'); sms_layout_end(); exit; }
 
@@ -127,6 +153,59 @@ if ($a === 'timetable') {
     }
 }
 
+if ($a === 'transport') {
+    $bus = one('SELECT r.name route_name, r.vehicle, r.driver_name, r.driver_phone, r.fee, r.notes,
+            s.name stop_name, s.pickup_time, s.dropoff_time
+        FROM transport_assignments ta
+        JOIN transport_routes r ON r.id=ta.route_id AND r.school_id=ta.school_id
+        LEFT JOIN transport_stops s ON s.id=ta.stop_id AND s.route_id=r.id AND s.school_id=ta.school_id
+        WHERE ta.student_id=? AND ta.school_id=? LIMIT 1', [$st['id'], $sid]);
+    if (!$bus) {
+        echo empty_state(t('No transport route has been assigned to this child yet. Please contact the school to confirm the arrangements.'), 'bus-front');
+    } else {
+        echo '<div class="row g-3"><div class="col-lg-7"><section class="card shadow-sm h-100"><div class="card-body"><div class="d-flex align-items-center gap-3 mb-3"><div class="rounded-circle bg-primary-subtle text-primary p-3"><i class="bi bi-bus-front fs-4"></i></div><div><div class="small text-muted">' . e(t('Assigned school route')) . '</div><h2 class="h4 mb-0">' . e($bus['route_name']) . '</h2></div></div>';
+        echo '<div class="row g-3"><div class="col-sm-6"><div class="small text-muted">' . e(t('Vehicle / plate')) . '</div><div class="fw-semibold">' . e($bus['vehicle'] ?: '—') . '</div></div><div class="col-sm-6"><div class="small text-muted">' . e(t('Stop')) . '</div><div class="fw-semibold">' . e($bus['stop_name'] ?: t('Stop to be confirmed')) . '</div></div>';
+        echo '<div class="col-sm-6"><div class="small text-muted"><i class="bi bi-sunrise me-1"></i>' . e(t('Morning pick-up')) . '</div><div class="fw-semibold">' . e($bus['pickup_time'] ? substr($bus['pickup_time'], 0, 5) : '—') . '</div></div><div class="col-sm-6"><div class="small text-muted"><i class="bi bi-sunset me-1"></i>' . e(t('Afternoon drop-off')) . '</div><div class="fw-semibold">' . e($bus['dropoff_time'] ? substr($bus['dropoff_time'], 0, 5) : '—') . '</div></div></div>';
+        if (trim((string)$bus['notes']) !== '') echo '<div class="alert alert-light border mt-3 mb-0 small"><i class="bi bi-info-circle me-1"></i>' . nl2br(e($bus['notes'])) . '</div>';
+        if ((float)$bus['fee'] > 0) echo '<div class="small text-muted mt-3">' . e(t('Transport fee per term')) . ': <strong class="text-body">' . money($bus['fee']) . '</strong></div>';
+        echo '</div></section></div><div class="col-lg-5"><section class="card shadow-sm h-100"><div class="card-body"><h2 class="h6"><i class="bi bi-person-lines-fill me-1"></i>' . e(t('Driver contact')) . '</h2>';
+        if (trim((string)$bus['driver_name']) !== '') echo '<div class="mb-2">' . e($bus['driver_name']) . '</div>';
+        if (trim((string)$bus['driver_phone']) !== '') {
+            $tel = preg_replace('/[^0-9+]/', '', (string)$bus['driver_phone']);
+            echo '<a class="btn btn-primary" href="tel:' . e($tel) . '"><i class="bi bi-telephone me-1"></i>' . e($bus['driver_phone']) . '</a>';
+        } else echo '<p class="small text-muted mb-0">' . e(t('The school has not added a driver phone number. Contact the school office for help.')) . '</p>';
+        echo '</div></section></div></div>';
+    }
+}
+
+if ($a === 'canteen') {
+    $plan = one('SELECT plan, start_date, end_date, fee, notes FROM canteen_subscriptions
+        WHERE school_id=? AND student_id=? AND start_date<=CURDATE() AND end_date>=CURDATE()
+        ORDER BY start_date DESC, id DESC LIMIT 1', [$sid, $st['id']]);
+    $menus = all("SELECT date, meal, description, price FROM canteen_menus
+        WHERE school_id=? AND date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 6 DAY)
+        ORDER BY date, CASE meal WHEN 'breakfast' THEN 1 WHEN 'lunch' THEN 2 ELSE 3 END, id", [$sid]);
+    if ($plan) {
+        echo '<section class="card shadow-sm mb-3"><div class="card-body"><div class="d-flex align-items-start gap-3"><div class="rounded-circle bg-success-subtle text-success p-3"><i class="bi bi-cup-hot fs-4"></i></div><div class="flex-grow-1"><div class="small text-muted">' . e(t('Current meal plan')) . '</div><h2 class="h5 mb-1">' . e($plan['plan']) . '</h2><div class="small text-muted">' . e(t(':from to :to', ['from' => fdate($plan['start_date']), 'to' => fdate($plan['end_date'])])) . ($plan['fee'] > 0 ? ' · ' . e(t('Fee')) . ': ' . money($plan['fee']) : '') . '</div></div></div>';
+        if (trim((string)$plan['notes']) !== '') echo '<div class="alert alert-warning mt-3 mb-0 small"><i class="bi bi-heart-pulse me-1"></i><strong>' . e(t('Dietary notes')) . '</strong><div>' . nl2br(e($plan['notes'])) . '</div></div>';
+        echo '</div></section>';
+    }
+    if (!$menus) {
+        echo empty_state(t('No canteen menu has been published for the coming week.'), 'cup-hot');
+    } else {
+        $mealLabels = ['breakfast' => 'Breakfast', 'lunch' => 'Lunch', 'snack' => 'Snack'];
+        $byDate = [];
+        foreach ($menus as $menu) $byDate[$menu['date']][] = $menu;
+        echo '<div class="d-flex flex-wrap align-items-end justify-content-between gap-2 mb-3"><div><h2 class="h5 mb-1">' . e(t('This week at the canteen')) . '</h2><div class="small text-muted">' . e(t('Menus published by the school')) . '</div></div></div><div class="row g-3">';
+        foreach ($byDate as $date => $items) {
+            echo '<div class="col-md-6 col-xl-4"><section class="card shadow-sm h-100"><div class="card-header bg-white fw-semibold"><i class="bi bi-calendar-event text-primary me-1"></i>' . e(fdate($date)) . '</div><div class="list-group list-group-flush">';
+            foreach ($items as $item) echo '<div class="list-group-item"><div class="d-flex justify-content-between gap-2"><span class="small text-muted">' . e(t($mealLabels[$item['meal']] ?? $item['meal'])) . '</span>' . ((float)$item['price'] > 0 ? '<span class="small fw-semibold">' . money($item['price']) . '</span>' : '') . '</div><div>' . e($item['description']) . '</div></div>';
+            echo '</div></section></div>';
+        }
+        echo '</div>';
+    }
+}
+
 if ($a === 'results') {
     $cards = all("SELECT rc.*, t.name tname FROM report_cards rc JOIN terms t ON t.id=rc.term_id WHERE rc.student_id=? AND rc.status='published' ORDER BY t.start_date DESC", [$st['id']]);
     $marks = all("SELECT m.score, m.comment, e.name ename, e.max_mark, sb.name sname FROM marks m JOIN exams e ON e.id=m.exam_id JOIN subjects sb ON sb.id=m.subject_id JOIN result_submissions rs ON rs.exam_id=m.exam_id AND rs.subject_id=m.subject_id AND rs.class_id=? AND rs.status='published' WHERE m.student_id=? ORDER BY e.id DESC, sb.name", [$st['class_id'], $st['id']]);
@@ -155,6 +234,55 @@ if ($a === 'assignments') {
     if (!$rows) echo empty_state(t('No assignments shared yet.'));
     echo '</div></div>';
     if ($docs) { echo '<div class="card shadow-sm mt-3"><div class="card-body"><h2 class="h6">' . e(t('Learning materials')) . '</h2>'; foreach ($docs as $d) echo '<div class="border-bottom py-1">' . e($d['title']) . ' <span class="small text-muted">' . e($d['sname']) . '</span>' . ($d['file_path'] ? ' <a class="small" href="' . e(file_url($d['file_path'])) . '"><i class="bi bi-download"></i></a>' : '') . '</div>'; echo '</div></div>'; }
+}
+
+if ($a === 'prep') {
+    $sessions = all("SELECT x.id exam_id, x.name exam_name, x.board, x.session_year, oc.subjects,
+            p.id paper_id, p.subject_id, p.paper, p.date, p.start_time, p.end_time, sb.name subject_name
+        FROM off_candidates oc
+        JOIN students st ON st.id=oc.student_id AND st.school_id=oc.school_id
+        JOIN off_exams x ON x.id=oc.off_exam_id AND x.school_id=oc.school_id
+        JOIN off_papers p ON p.off_exam_id=x.id AND p.school_id=x.school_id
+        LEFT JOIN subjects sb ON sb.id=p.subject_id AND sb.school_id=p.school_id
+        WHERE oc.student_id=? AND oc.school_id=? AND p.date>=CURDATE() AND x.session_year>=YEAR(CURDATE())
+        ORDER BY x.session_year, p.date, p.start_time, p.id", [$st['id'], $sid]);
+    $sessions = array_values(array_filter($sessions, function ($row) {
+        if (!$row['subject_id']) return true;
+        $subjects = array_map('intval', json_decode((string)$row['subjects'], true) ?: []);
+        return in_array((int)$row['subject_id'], $subjects, true);
+    }));
+    $paperIds = array_values(array_unique(array_map('intval', array_column($sessions, 'paper_id'))));
+    $completed = [];
+    if ($paperIds) {
+        foreach (all('SELECT off_paper_id, step_key FROM exam_prep_progress WHERE school_id=? AND student_id=? AND off_paper_id IN (' . in_list($paperIds) . ')', array_merge([$sid, $st['id']], $paperIds)) as $row) $completed[(int)$row['off_paper_id']][$row['step_key']] = true;
+    }
+    if (!$sessions) {
+        echo empty_state(t('No upcoming exam papers are registered for this child yet. The school timetable will appear here when it is entered.'), 'mortarboard');
+    } else {
+        $byExam = [];
+        foreach ($sessions as $row) $byExam[$row['exam_id']]['details'] = $row;
+        foreach ($sessions as $row) $byExam[$row['exam_id']]['papers'][] = $row;
+        $boards = ['gce_ol' => 'GCE O Level', 'gce_al' => 'GCE A Level', 'bepc' => 'BEPC', 'probatoire' => 'Probatoire', 'bac' => 'Baccalauréat', 'cap' => 'CAP', 'fslc' => 'FSLC / CEP', 'mock' => 'Mock exam', 'other' => 'Other'];
+        $stepLabels = ['review' => 'Review course notes', 'practice' => 'Complete a timed practice paper', 'correct' => 'Correct it and note difficult points'];
+        foreach ($byExam as $exam) {
+            $meta = $exam['details'];
+            $totalSteps = count($exam['papers']) * count($stepLabels);
+            $doneSteps = 0;
+            foreach ($exam['papers'] as $paper) foreach (array_keys($stepLabels) as $key) if (!empty($completed[(int)$paper['paper_id']][$key])) $doneSteps++;
+            $pct = $totalSteps ? (int)round(100 * $doneSteps / $totalSteps) : 0;
+            echo '<section class="card shadow-sm mb-3"><div class="card-body"><div class="d-flex flex-wrap justify-content-between align-items-start gap-2"><div><h2 class="h5 mb-1">' . e($meta['exam_name']) . '</h2><div class="small text-muted">' . e(t($boards[$meta['board']] ?? $meta['board'])) . ' · ' . (int)$meta['session_year'] . '</div></div><div class="text-end small">' . e(t(':n of :total steps', ['n' => $doneSteps, 'total' => $totalSteps])) . '</div></div><div class="progress mt-2 mb-3" role="progressbar" aria-label="' . e(t('Preparation progress')) . '" aria-valuenow="' . $pct . '" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar" style="width:' . $pct . '%">' . $pct . '%</div></div>';
+            foreach ($exam['papers'] as $paper) {
+                $subject = $paper['subject_name'] ?: $paper['paper'];
+                echo '<div class="border rounded p-3 mb-2"><div class="d-flex flex-wrap justify-content-between gap-2 mb-2"><strong>' . e(t($subject)) . '</strong><span class="small text-muted">' . e(fdate($paper['date'])) . ' · ' . e(substr($paper['start_time'], 0, 5) . '–' . substr($paper['end_time'], 0, 5)) . '</span></div><div class="d-flex flex-column gap-2">';
+                foreach ($stepLabels as $key => $label) {
+                    $isDone = !empty($completed[(int)$paper['paper_id']][$key]);
+                    echo '<form method="post" action="' . e(url('sms/parent', ['a' => 'prep_step', 'id' => $st['id']])) . '" class="d-flex justify-content-between align-items-center gap-2">' . csrf_field() . '<input type="hidden" name="paper" value="' . (int)$paper['paper_id'] . '"><input type="hidden" name="step" value="' . e($key) . '"><input type="hidden" name="done" value="' . ($isDone ? '0' : '1') . '"><span class="small' . ($isDone ? ' text-success' : '') . '">' . ($isDone ? '<i class="bi bi-check-circle-fill me-1"></i>' : '<i class="bi bi-circle me-1"></i>') . e(t($label)) . '</span><button class="btn btn-sm ' . ($isDone ? 'btn-outline-secondary' : 'btn-outline-primary') . '">' . e(t($isDone ? 'Undo' : 'Mark done')) . '</button></form>';
+                }
+                echo '</div></div>';
+            }
+            echo '</div></section>';
+        }
+    }
 }
 
 if ($a === 'fees' || $a === 'payments') {

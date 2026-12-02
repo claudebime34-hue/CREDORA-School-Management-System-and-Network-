@@ -31,7 +31,7 @@ return [
     // SMS to parents. driver: 'log' (test: storage/logs/sms.log) | 'httpsms' (your Android phone + SIM) | 'twilio' | 'africastalking'
     'sms' => [
         'driver' => 'log', 'sender' => 'CREDORA', 'country_code' => '237',
-        'httpsms' => ['api_key' => '', 'from' => ''],
+        'httpsms' => ['api_key' => '', 'from' => '', 'webhook_secret' => ''],
         'twilio' => ['sid' => '', 'token' => '', 'from' => ''],
         'africastalking' => ['username' => '', 'api_key' => '', 'from' => ''],
     ],

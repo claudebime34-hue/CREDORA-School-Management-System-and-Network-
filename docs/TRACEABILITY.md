@@ -22,6 +22,9 @@ Maps the SRS v2.0 sections to where each requirement is implemented. Paths are r
 | Fees: structure, invoices, payments, receipts, Mobile Money, reconciliation, refunds | `sms/finance.php`, `app/core/payments.php`, `api/payment_*.php` |
 | Payroll (optional, plan-gated) | `sms/payroll.php`, `app/core/plans.php` |
 | Parent portal | `sms/parent.php`, `sms/dashboard.php` |
+| Parent school transport: route, stop, pick-up / drop-off times and driver contact | `sms/parent.php`, `sms/operations.php` |
+| Parent canteen view: upcoming menus, active meal plan and dietary notes | `sms/parent.php`, `sms/operations.php` |
+| Exam preparation: offline quizzes, practice papers, topic review, teacher corrections | `sms/exam_prep.php`, `assets/js/app.js`, `sw.js` |
 | Teacher workspace | `sms/teacher.php`, `sms/dashboard.php` |
 | Announcements, messaging, notifications | `sms/comms.php`, `sms/messages.php`, `sms/notifications.php`, `app/core/notify.php` |
 | Reports & exports (CSV/print) | `sms/reports.php` |
@@ -37,6 +40,7 @@ Maps the SRS v2.0 sections to where each requirement is implemented. Paths are r
 | Network & discovery | `connect/network.php`, `connect/search.php` |
 | Messaging & message requests | `connect/messages.php`, `connect/_messaging.php` |
 | Communities / groups | `connect/groups.php` |
+| Continuing teacher development: downloadable modules, completion attestations, and subject / level mentoring circles | `connect/training.php`, `connect/groups.php`, `site/verify.php` |
 | Resources (free / paid, copyright takedown) | `connect/resources.php` |
 | Events & training, certificates | `connect/events.php` |
 | Notifications, menu | `connect/notifications.php`, `connect/menu.php` |
