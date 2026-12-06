@@ -28,7 +28,9 @@ function url(string $route = '', array $params = []): string
 
 function asset(string $p): string
 {
-    return 'assets/' . ltrim($p, '/') . '?v=' . EDV_VERSION;
+    // Version by file time: an updated CSS/JS file gets a new URL, so browsers and the service worker fetch it
+    $p = ltrim($p, '/');
+    return 'assets/' . $p . '?v=' . (@filemtime(EDV_ROOT . '/assets/' . $p) ?: EDV_VERSION);
 }
 
 function redirect(string $to): never

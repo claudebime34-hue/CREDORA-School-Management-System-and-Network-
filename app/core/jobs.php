@@ -45,5 +45,41 @@ function scheduled_jobs(): array
             $done[] = 'stock ' . $s['school_id'];
         }
     }
+    // Database backup: once a day, if enabled in config
+    if (config('backup.enabled') && !is_file(EDV_ROOT . '/storage/backups/credora-' . date('Y-m-d') . '.sql.gz')) {
+        $r = database_backup();
+        $done[] = $r['ok'] ? 'backup ' . basename($r['file']) : 'backup failed: ' . $r['error'];
+        if (!$r['ok']) log_line('error.log', 'Backup failed: ' . $r['error']);
+    }
     return $done;
+}
+
+/**
+ * Dump the database to storage/backups/credora-YYYY-MM-DD.sql.gz with mysqldump and keep the last N days.
+ * The password goes in a temporary option file, never on the command line (where other users could see it).
+ */
+function database_backup(): array
+{
+    @set_time_limit(600);
+    $dir = EDV_ROOT . '/storage/backups';
+    if (!is_dir($dir)) @mkdir($dir, 0750, true);
+    $db = (array) config('db');
+    $cnf = tempnam(sys_get_temp_dir(), 'edvbk');
+    file_put_contents($cnf, "[client]\nhost=" . ($db['host'] ?? '127.0.0.1') . "\nport=" . ($db['port'] ?? 3306) . "\nuser=" . ($db['user'] ?? '') . "\npassword=\"" . addcslashes((string)($db['pass'] ?? ''), '"\\') . "\"\n");
+    @chmod($cnf, 0600);
+    $sql = $dir . '/credora-' . date('Y-m-d') . '.sql';
+    $cmd = [(string) config('backup.mysqldump', 'mysqldump'), '--defaults-extra-file=' . $cnf, '--single-transaction', '--routines', '--default-character-set=utf8mb4', '--result-file=' . $sql, (string)($db['name'] ?? '')];
+    $p = @proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    $err = '';
+    $code = 1;
+    if (is_resource($p)) { stream_get_contents($pipes[1]); $err = trim(stream_get_contents($pipes[2])); $code = proc_close($p); }
+    @unlink($cnf);
+    if ($code !== 0 || !is_file($sql) || filesize($sql) < 100) { @unlink($sql); return ['ok' => false, 'error' => $err ?: 'mysqldump could not run (check backup.mysqldump in config)']; }
+    // Compress in chunks so large databases do not exhaust memory
+    $in = fopen($sql, 'rb'); $out = gzopen($sql . '.gz', 'wb6');
+    while (!feof($in)) gzwrite($out, fread($in, 1 << 20));
+    fclose($in); gzclose($out); @unlink($sql);
+    $keep = max(1, (int) config('backup.keep_days', 14));
+    foreach (glob($dir . '/credora-*.sql.gz') ?: [] as $f) if (filemtime($f) < time() - $keep * 86400) @unlink($f);
+    return ['ok' => true, 'file' => $sql . '.gz', 'size' => filesize($sql . '.gz')];
 }

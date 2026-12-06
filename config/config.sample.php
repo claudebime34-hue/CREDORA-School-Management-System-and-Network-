@@ -22,11 +22,21 @@ return [
         'pass' => '',
     ],
 
-    // Mail: 'log' writes to storage/logs/mail.log; 'mail' uses PHP mail()
+    // Mail: 'log' writes to storage/logs/mail.log; 'smtp' sends through a real mailbox (recommended); 'mail' uses PHP mail()
     'mail' => [
-        'driver' => 'log',
-        'from'   => 'no-reply@credora.cm',
+        'driver'    => 'log',
+        'from'      => 'no-reply@credora.cm',
+        'from_name' => 'CREDORA',
+        // encryption: 'tls' (STARTTLS, usually port 587) or 'ssl' (port 465). Gmail needs an "app password".
+        'smtp'      => ['host' => '', 'port' => 587, 'encryption' => 'tls', 'user' => '', 'pass' => ''],
     ],
+
+    // Production safety. https: redirect to HTTPS, secure cookies, HSTS (enable once the site has a certificate).
+    // trust_proxy: honour X-Forwarded-Proto from a reverse proxy or Cloudflare.
+    // backup: daily database dump into storage/backups (needs the mysqldump program), keeping the last N days.
+    'security_https' => false,
+    'trust_proxy'    => false,
+    'backup' => ['enabled' => false, 'mysqldump' => 'mysqldump', 'keep_days' => 14],
 
     // SMS to parents. driver: 'log' (test: storage/logs/sms.log) | 'httpsms' (your Android phone + SIM) | 'twilio' | 'africastalking'
     'sms' => [

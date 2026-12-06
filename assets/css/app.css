@@ -53,6 +53,34 @@ a:focus-visible, button:focus-visible, .form-control:focus, .form-select:focus {
 .tt-cell.locked { background: #E6F7F4; border-left-color: var(--edv-teal); }
 .tt-cell.clash { background: #FDE8E8; border-left-color: #DC3545; }
 .tt-break td { background: #FAFAFC; height: 26px; color: #999; text-align: center; }
+.tt-grid th.tt-today-col, .tt-grid td.tt-today-col { background: #F5F7FF; }
+/* timetable: colour key, day list, today card, builder steps */
+.tt-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.tt-legend span { font-size: .75rem; padding: 3px 10px; border-radius: 999px; border-left: 4px solid; }
+.tt-daylist .tt-day { border: 1px solid #E6E9F2; border-radius: 12px; margin-bottom: 8px; background: #fff; }
+.tt-daylist summary { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; font-weight: 600; cursor: pointer; list-style: none; }
+.tt-daylist summary::-webkit-details-marker { display: none; }
+.tt-row { display: flex; gap: 12px; align-items: center; padding: 8px 10px; margin: 0 8px 8px; border-radius: 10px; border-left: 4px solid; }
+.tt-today .tt-row { margin: 0 0 8px; }
+.tt-row.done { opacity: .6; }
+.tt-row.now { box-shadow: 0 0 0 2px #16A34A inset; }
+.tt-time-col { display: flex; flex-direction: column; min-width: 46px; font-size: .8rem; line-height: 1.2; }
+.tt-time-col span { color: #6B7280; }
+.tt-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; }
+.tt-stats div { background: #F5F7FF; border-radius: 12px; padding: 10px; text-align: center; }
+.tt-stats b { display: block; font-size: 1.35rem; line-height: 1.1; color: var(--edv-indigo); }
+.tt-stats span { font-size: .75rem; color: #6B7280; }
+.tt-step-num { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; background: #EEF0FF; color: var(--edv-indigo); }
+.tt-step-num.ok { background: #DCFCE7; color: #15803D; }
+.tt-issue { display: flex; gap: 10px; align-items: center; padding: 8px 10px; margin-bottom: 6px; border-radius: 10px; background: #FFF7ED; font-size: .875rem; }
+.tt-issue > i { color: #EA580C; }
+.tt-rule { display: flex; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid #EEF0F5; font-size: .875rem; }
+.tt-rule-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px; border-radius: 10px; background: #F8F9FC; }
+.tt-rule-form .form-select { width: auto; max-width: 100%; }
+.tt-version { padding: 10px 0; border-bottom: 1px solid #EEF0F5; }
+.tt-version:last-child { border-bottom: 0; }
+.min-w-0 { min-width: 0; }
+@media (max-width: 575.98px) { .tt-issue { flex-wrap: wrap; } .tt-issue .btn { margin-left: auto; } }
 
 /* Attendance quick marking */
 .att-opt input { display: none; }

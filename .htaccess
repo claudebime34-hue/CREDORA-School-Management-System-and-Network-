@@ -1,11 +1,30 @@
 Options -Indexes
 <IfModule mod_rewrite.c>
   RewriteEngine On
+  # Never serve source control, hidden files or internal folders
+  RewriteRule (^|/)\.(?!well-known/) - [F,L]
   RewriteRule ^(app|config|database|storage|lang|solver|tests|docs|mobile)(/|$) - [F,L]
 </IfModule>
-<FilesMatch "\.(sql|md|log|py|sh|ini)$">
+<FilesMatch "^\.">
+  Require all denied
+</FilesMatch>
+<FilesMatch "\.(sql|md|log|py|sh|ini|bak|gz)$">
   Require all denied
 </FilesMatch>
 <FilesMatch "^composer\.(json|lock)$">
   Require all denied
 </FilesMatch>
+
+# Faster pages: compress text, let browsers cache static files
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/css text/plain application/javascript application/json image/svg+xml
+</IfModule>
+<IfModule mod_expires.c>
+  ExpiresActive On
+  ExpiresByType text/css "access plus 7 days"
+  ExpiresByType application/javascript "access plus 7 days"
+  ExpiresByType image/png "access plus 30 days"
+  ExpiresByType image/jpeg "access plus 30 days"
+  ExpiresByType image/svg+xml "access plus 30 days"
+  ExpiresByType font/woff2 "access plus 1 year"
+</IfModule>

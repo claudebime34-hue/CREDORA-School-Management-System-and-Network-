@@ -1,5 +1,5 @@
 // CREDORA service worker (SRS 16.4): offline shell, offline attendance/marks pages, push notifications.
-const CACHE = 'credora-v5';
+const CACHE = 'credora-v6';
 const PAGES = 'credora-pages-v1';
 const SHELL = ['assets/css/app.css', 'assets/js/app.js', 'assets/img/logo-sm.png', 'assets/img/logo-192.png', 'assets/vendor/bootstrap/bootstrap.min.css', 'assets/vendor/bootstrap/bootstrap.bundle.min.js', 'assets/vendor/bootstrap-icons/bootstrap-icons.min.css', 'assets/vendor/fonts/fonts.css', 'offline.html'];
 // Pages teachers need without a connection: kept on the device after each online visit

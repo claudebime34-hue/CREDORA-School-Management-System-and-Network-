@@ -4,26 +4,153 @@ require_perm('timetable.view');
 $a = action();
 $sid = sid();
 
+/** Colour per subject (class/room view) or per class (teacher view), so a week can be read at a glance. */
+const TT_PALETTE = [['#E8EDFF', '#4F5BD5'], ['#DDF5EC', '#1E9E6A'], ['#FFF1D6', '#C98A00'], ['#FDE3E3', '#D14343'], ['#EDE4FF', '#7C4DDB'], ['#DDF1FB', '#1C8BC2'], ['#EAF7D9', '#5E9E1E'], ['#FCE7F3', '#C2417F'], ['#E6F4F1', '#2A8C7A'], ['#FFF7CC', '#A68A00'], ['#E9ECF2', '#5B6478'], ['#FFE8D6', '#D9701E']];
+function tt_tone(array $en, string $mode): array
+{
+    return TT_PALETTE[($mode === 'class' ? (int)$en['subject_id'] : (int)$en['class_id'] * 5) % count(TT_PALETTE)];
+}
+
+function tt_entries(int $versionId, string $mode, int $key): array
+{
+    $col = ['class' => 'e.class_id', 'teacher' => 'e.teacher_id', 'room' => 'e.room_id'][$mode];
+    return all("SELECT e.*, c.name cname, s.name sname, u.name tname, r.name rname, p.name pname, p.start_time, p.end_time, p.sort FROM timetable_entries e JOIN classes c ON c.id=e.class_id JOIN subjects s ON s.id=e.subject_id JOIN periods p ON p.id=e.period_id LEFT JOIN users u ON u.id=e.teacher_id LEFT JOIN rooms r ON r.id=e.room_id WHERE e.version_id=? AND e.school_id=? AND $col=? ORDER BY e.day, p.sort, p.start_time", [$versionId, sid(), $key]);
+}
+
+/** Colour key under a grid: what each colour means. */
+function tt_legend(array $entries, string $mode): string
+{
+    $seen = [];
+    foreach ($entries as $en) { $k = $mode === 'class' ? $en['sname'] : $en['cname']; $seen[$k] ??= tt_tone($en, $mode); }
+    if (!$seen) return '';
+    ksort($seen);
+    $h = '<div class="tt-legend">';
+    foreach ($seen as $name => [$bg, $fg]) $h .= '<span style="background:' . $bg . ';border-color:' . $fg . '">' . e($name) . '</span>';
+    return $h . '</div>';
+}
+
+/** Day-by-day list (used on phones, where a 6-column grid is too wide). */
+function tt_daylist(array $entries, string $mode): string
+{
+    $byDay = [];
+    foreach ($entries as $en) $byDay[(int)$en['day']][] = $en;
+    $today = (int)date('N');
+    $h = '<div class="tt-daylist">';
+    foreach (tt_days(sid()) as $d) {
+        $list = $byDay[$d] ?? [];
+        $h .= '<details class="tt-day"' . ($d === $today || (!isset($byDay[$today]) && $d === array_key_first($byDay)) ? ' open' : '') . '><summary><span>' . e(day_name($d)) . ($d === $today ? ' <span class="badge text-bg-primary">' . e(t('Today')) . '</span>' : '') . '</span><span class="small text-muted">' . e(t(':n lesson(s)', ['n' => count($list)])) . '</span></summary>';
+        if (!$list) $h .= '<div class="small text-muted px-2 pb-2">' . e(t('No lessons.')) . '</div>';
+        foreach ($list as $en) {
+            [$bg, $fg] = tt_tone($en, $mode);
+            $h .= '<div class="tt-row" style="border-left-color:' . $fg . ';background:' . $bg . '"><div class="tt-time-col"><b>' . e(substr($en['start_time'], 0, 5)) . '</b><span>' . e(substr($en['end_time'], 0, 5)) . '</span></div><div><b>' . e($en['sname']) . '</b><div class="small">' . e($mode === 'class' ? ($en['tname'] ?? '—') : $en['cname']) . ($en['rname'] && $mode !== 'room' ? ' · ' . e($en['rname']) : '') . ' · ' . e($en['pname']) . '</div></div></div>';
+        }
+        $h .= '</details>';
+    }
+    return $h . '</div>';
+}
+
+/** "Now / next" card for a teacher's day. */
+function tt_today_card(array $entries): string
+{
+    $today = (int)date('N');
+    $now = date('H:i:s');
+    $list = array_values(array_filter($entries, fn($en) => (int)$en['day'] === $today));
+    $h = '<div class="card shadow-sm mb-3 tt-today"><div class="card-body"><div class="d-flex justify-content-between align-items-center mb-2"><h2 class="h6 mb-0"><i class="bi bi-sun"></i> ' . e(t('Today')) . ' · ' . e(day_name($today)) . '</h2><span class="small text-muted">' . e(date('H:i')) . '</span></div>';
+    if (!$list) {
+        $next = null;
+        foreach ($entries as $en) if ((int)$en['day'] > $today) { $next = $en; break; }
+        $next ??= $entries[0] ?? null;
+        $h .= '<div class="text-muted">' . e(t('No lessons today.')) . '</div>';
+        if ($next) $h .= '<div class="small mt-1">' . e(t('Next lesson: :d at :t, :s with :c.', ['d' => day_name((int)$next['day']), 't' => substr($next['start_time'], 0, 5), 's' => $next['sname'], 'c' => $next['cname']])) . '</div>';
+        return $h . '</div></div>';
+    }
+    $nextShown = false;
+    foreach ($list as $en) {
+        $state = $en['end_time'] <= $now ? 'done' : ($en['start_time'] <= $now ? 'now' : (!$nextShown ? 'next' : ''));
+        if ($state === 'next') $nextShown = true;
+        if ($state === 'now') $nextShown = true;
+        $tag = ['now' => '<span class="badge text-bg-success">' . e(t('Now')) . '</span>', 'next' => '<span class="badge text-bg-primary">' . e(t('Next')) . '</span>', 'done' => '<i class="bi bi-check2 text-muted"></i>', '' => ''][$state];
+        [$bg, $fg] = tt_tone($en, 'teacher');
+        $h .= '<div class="tt-row ' . $state . '" style="border-left-color:' . $fg . ';background:' . ($state === 'done' ? '#F6F7FA' : $bg) . '"><div class="tt-time-col"><b>' . e(substr($en['start_time'], 0, 5)) . '</b><span>' . e(substr($en['end_time'], 0, 5)) . '</span></div><div class="flex-grow-1"><b>' . e($en['cname']) . '</b> · ' . e($en['sname']) . '<div class="small text-muted">' . e($en['pname']) . ($en['rname'] ? ' · ' . e($en['rname']) : '') . '</div></div>' . $tag . '</div>';
+    }
+    return $h . '</div></div>';
+}
+
+/** Plain-language checks before generating: what would stop a complete timetable, with a link to fix it. */
+function tt_readiness(int $sid): array
+{
+    $issues = [];
+    $periods = tt_teaching_periods($sid);
+    $days = tt_days($sid);
+    $slots = count($periods) * count($days);
+    if (!$periods) $issues[] = ['step' => 1, 'msg' => t('The school day has no lesson periods yet.'), 'fix' => '#tt-step1', 'label' => t('Set the school day')];
+    $cs = all('SELECT cs.class_id, cs.subject_id, cs.periods_per_week ppw, cs.double_periods dbl, c.name cname, s.name sname FROM class_subjects cs JOIN classes c ON c.id=cs.class_id JOIN subjects s ON s.id=cs.subject_id WHERE cs.school_id=? ORDER BY c.name, s.name', [$sid]);
+    if (!$cs) $issues[] = ['step' => 2, 'msg' => t('No class has subjects yet. Add the subjects each class studies and how many periods a week.'), 'fix' => url('sms/academic', ['a' => 'curriculum']), 'label' => t('Add subjects to classes')];
+    $assign = [];
+    foreach (all('SELECT class_id, subject_id, teacher_id FROM teacher_assignments WHERE school_id=? AND start_date<=CURDATE() AND (end_date IS NULL OR end_date>=CURDATE())', [$sid]) as $a) $assign[$a['class_id'] . ':' . $a['subject_id']] ??= (int)$a['teacher_id'];
+    $teachers = [];
+    foreach (all("SELECT u.id, u.name, COALESCE(sp.max_periods_day, 6) max_day FROM users u JOIN user_roles r ON r.user_id=u.id AND r.role='teacher' LEFT JOIN staff_profiles sp ON sp.user_id=u.id WHERE u.school_id=?", [$sid]) as $t) $teachers[(int)$t['id']] = $t;
+    foreach (all("SELECT params FROM timetable_constraints WHERE school_id=? AND kind='teacher_max_day' AND hard=1", [$sid]) as $c) { $p = json_decode($c['params'], true) ?: []; if (isset($teachers[$p['teacher_id'] ?? 0])) $teachers[$p['teacher_id']]['max_day'] = (int)$p['max']; }
+    $byClass = $byTeacher = [];
+    $missing = 0;
+    foreach ($cs as $r) {
+        $byClass[$r['cname']] = ($byClass[$r['cname']] ?? 0) + (int)$r['ppw'];
+        $t = $assign[$r['class_id'] . ':' . $r['subject_id']] ?? null;
+        if (!$t) { if (++$missing <= 6) $issues[] = ['step' => 2, 'msg' => t('Nobody teaches :s in :c yet.', ['s' => $r['sname'], 'c' => $r['cname']]), 'fix' => url('sms/staff'), 'label' => t('Assign a teacher')]; }
+        else $byTeacher[$t] = ($byTeacher[$t] ?? 0) + (int)$r['ppw'];
+        if ((int)$r['dbl'] * 2 > (int)$r['ppw']) $issues[] = ['step' => 2, 'msg' => t(':s in :c asks for :d double periods but only has :n periods a week.', ['s' => $r['sname'], 'c' => $r['cname'], 'd' => $r['dbl'], 'n' => $r['ppw']]), 'fix' => url('sms/academic', ['a' => 'curriculum']), 'label' => t('Fix the curriculum')];
+    }
+    if ($missing > 6) $issues[] = ['step' => 2, 'msg' => t('…and :n more subjects without a teacher.', ['n' => $missing - 6]), 'fix' => url('sms/staff'), 'label' => t('Assign teachers')];
+    foreach ($byClass as $c => $n) if ($slots && $n > $slots) $issues[] = ['step' => 2, 'msg' => t(':c needs :n periods a week, but the school week only has :s.', ['c' => $c, 'n' => $n, 's' => $slots]), 'fix' => url('sms/academic', ['a' => 'curriculum']), 'label' => t('Reduce periods')];
+    $unav = [];
+    foreach (all('SELECT teacher_id, COUNT(*) n FROM teacher_unavailability WHERE school_id=? GROUP BY teacher_id', [$sid]) as $u) $unav[(int)$u['teacher_id']] = (int)$u['n'];
+    foreach ($byTeacher as $tid => $n) {
+        if (!isset($teachers[$tid])) continue;
+        $cap = min($slots - ($unav[$tid] ?? 0), (int)$teachers[$tid]['max_day'] * count($days));
+        if ($n > $cap) $issues[] = ['step' => 3, 'msg' => t(':t has :n periods to teach but is only free for :c.', ['t' => $teachers[$tid]['name'], 'n' => $n, 'c' => $cap]), 'fix' => url('sms/staff', ['a' => 'view', 'id' => $tid]), 'label' => t('Share the load or free more time')];
+    }
+    return ['issues' => $issues, 'periods' => count($periods), 'days' => count($days), 'slots' => $slots, 'classes' => count($byClass), 'lessons' => array_sum($byClass), 'teachers' => count($byTeacher), 'subjects' => count($cs)];
+}
+
+/** One clash, described for a person: who/what is double-booked, when, and which lessons. */
+function tt_conflict_html(array $c): string
+{
+    $ens = all('SELECT e.id, c.name cname, s.name sname, u.name tname, r.name rname FROM timetable_entries e JOIN classes c ON c.id=e.class_id JOIN subjects s ON s.id=e.subject_id LEFT JOIN users u ON u.id=e.teacher_id LEFT JOIN rooms r ON r.id=e.room_id WHERE e.id IN (' . in_list($c['entry_ids']) . ')', $c['entry_ids']);
+    $when = day_name($c['day']) . ', ' . (string) val('SELECT name FROM periods WHERE id=?', [$c['period_id']]);
+    $first = $ens[0] ?? ['tname' => '', 'cname' => '', 'rname' => ''];
+    $n = count($ens);
+    $msg = match ($c['type']) {
+        'teacher' => t(':t has :n lessons at the same time', ['t' => $first['tname'], 'n' => $n]),
+        'class' => t(':c has :n lessons at the same time', ['c' => $first['cname'], 'n' => $n]),
+        'room' => t(':r is booked for :n lessons at the same time', ['r' => $first['rname'], 'n' => $n]),
+        default => t(':t is teaching at a time they said they are not available', ['t' => $first['tname']]),
+    };
+    $h = '<li><b>' . e($msg) . '</b> · ' . e($when) . '<div class="small">';
+    foreach ($ens as $en) $h .= '<a class="me-3" href="' . e(url('sms/timetable', ['a' => 'entry', 'id' => $en['id']])) . '"><i class="bi bi-pencil"></i> ' . e($en['cname'] . ' · ' . $en['sname'] . ($en['tname'] ? ' · ' . $en['tname'] : '')) . '</a>';
+    return $h . '</div></li>';
+}
+
 function tt_grid(int $versionId, string $mode, int $key, bool $editable, array $clashIds = []): string
 {
     $sid = sid();
     $days = tt_days($sid);
+    $today = (int)date('N');
     $periods = all('SELECT * FROM periods WHERE school_id=? ORDER BY sort, start_time', [$sid]);
-    $col = ['class' => 'e.class_id', 'teacher' => 'e.teacher_id', 'room' => 'e.room_id'][$mode];
-    $entries = all("SELECT e.*, c.name cname, s.name sname, u.name tname, r.name rname FROM timetable_entries e JOIN classes c ON c.id=e.class_id JOIN subjects s ON s.id=e.subject_id LEFT JOIN users u ON u.id=e.teacher_id LEFT JOIN rooms r ON r.id=e.room_id WHERE e.version_id=? AND e.school_id=? AND $col=?", [$versionId, $sid, $key]);
+    $entries = tt_entries($versionId, $mode, $key);
     $map = [];
     foreach ($entries as $en) $map[$en['day']][$en['period_id']][] = $en;
     $h = '<div class="table-responsive"><table class="table table-bordered tt-grid"><thead><tr><th style="width:110px"></th>';
-    foreach ($days as $d) $h .= '<th class="text-center">' . e(day_name($d)) . '</th>';
+    foreach ($days as $d) $h .= '<th class="text-center' . ($d === $today ? ' tt-today-col' : '') . '">' . e(day_name($d)) . ($d === $today ? ' <span class="badge text-bg-primary">' . e(t('Today')) . '</span>' : '') . '</th>';
     $h .= '</tr></thead><tbody>';
     foreach ($periods as $p) {
-        if ($p['is_break']) { $h .= '<tr class="tt-break"><td colspan="' . (count($days) + 1) . '">' . e($p['name']) . ' · ' . e(substr($p['start_time'], 0, 5)) . '–' . e(substr($p['end_time'], 0, 5)) . '</td></tr>'; continue; }
+        if ($p['is_break']) { $h .= '<tr class="tt-break"><td colspan="' . (count($days) + 1) . '"><i class="bi bi-cup-hot"></i> ' . e($p['name']) . ' · ' . e(substr($p['start_time'], 0, 5)) . '–' . e(substr($p['end_time'], 0, 5)) . '</td></tr>'; continue; }
         $h .= '<tr><th class="small">' . e($p['name']) . '<div class="text-muted fw-normal">' . e(substr($p['start_time'], 0, 5)) . '–' . e(substr($p['end_time'], 0, 5)) . '</div></th>';
         foreach ($days as $d) {
-            $h .= '<td>';
+            $h .= '<td' . ($d === $today ? ' class="tt-today-col"' : '') . '>';
             foreach ($map[$d][$p['id']] ?? [] as $en) {
-                $cls = in_array((int)$en['id'], $clashIds, true) ? ' clash' : ($en['locked'] ? ' locked' : '');
-                $h .= '<div class="tt-cell' . $cls . '"><strong>' . e($en['sname']) . '</strong><br>' . e($mode === 'class' ? ($en['tname'] ?? '—') : $en['cname']) . ($en['rname'] && $mode !== 'room' ? ' · ' . e($en['rname']) : '') . ($en['locked'] ? ' <i class="bi bi-lock-fill" title="' . e(t('Locked')) . '"></i>' : '');
+                $clash = in_array((int)$en['id'], $clashIds, true);
+                [$bg, $fg] = tt_tone($en, $mode);
+                $h .= '<div class="tt-cell' . ($clash ? ' clash' : '') . '"' . ($clash ? '' : ' style="background:' . $bg . ';border-left-color:' . $fg . '"') . '><strong>' . e($en['sname']) . '</strong><br>' . e($mode === 'class' ? ($en['tname'] ?? '—') : $en['cname']) . ($en['rname'] && $mode !== 'room' ? ' · ' . e($en['rname']) : '') . ($en['locked'] && $editable ? ' <i class="bi bi-lock-fill" title="' . e(t('Locked: kept when you generate again')) . '"></i>' : '');
                 if ($editable) $h .= '<div class="mt-1 no-print"><a class="small" href="' . e(url('sms/timetable', ['a' => 'entry', 'id' => $en['id']])) . '">' . e(t('Edit')) . '</a></div>';
                 $h .= '</div>';
             }
@@ -50,8 +177,7 @@ function tt_doc_page(array $v, string $mode, int $key): string
     $entries = all("SELECT e.*, c.name cname, s.name sname, s.code scode, u.name tname, r.name rname FROM timetable_entries e JOIN classes c ON c.id=e.class_id JOIN subjects s ON s.id=e.subject_id LEFT JOIN users u ON u.id=e.teacher_id LEFT JOIN rooms r ON r.id=e.room_id WHERE e.version_id=? AND e.school_id=? AND $col=?", [$v['id'], $sid, $key]);
     $map = [];
     foreach ($entries as $en) $map[$en['day']][$en['period_id']][] = $en;
-    $palette = ['#E8EDFF', '#DDF5EC', '#FFF1D6', '#FDE3E3', '#EDE4FF', '#DDF1FB', '#EAF7D9', '#FCE7F3', '#E6F4F1', '#FFF7CC', '#E9ECF2', '#FFE8D6'];
-    $tone = fn(array $en) => $palette[($mode === 'teacher' ? (int)$en['class_id'] * 5 : (int)$en['subject_id']) % count($palette)];
+    $tone = fn(array $en) => tt_tone($en, $mode === 'teacher' ? 'teacher' : 'class')[0]; // same colours as on screen
     $breaks = array_filter($periods, fn($p) => $p['is_break']);
     $dur = fn($p) => strtotime($p['end_time']) - strtotime($p['start_time']);
     $longId = $breaks ? array_reduce($breaks, fn($c, $p) => $c === null || $dur($p) > $dur($c) ? $p : $c)['id'] : 0;
@@ -116,8 +242,25 @@ if ($a === 'pdf') {
 if ($a === 'mine') {
     require_sms(['teacher']);
     $v = latest_published();
-    sms_layout_start(t('My timetable'), $v ? $v['name'] : '');
-    echo $v ? '<div class="text-end mb-2 no-print"><a class="btn btn-sm btn-primary" target="_blank" href="' . e(url('sms/timetable', ['a' => 'pdf', 'mode' => 'teacher', 'key' => uid()])) . '"><i class="bi bi-file-earmark-pdf"></i> ' . e(t('My timetable (PDF)')) . '</a></div>' . tt_grid((int)$v['id'], 'teacher', uid(), false) : empty_state(t('No timetable has been published yet.'), 'calendar');
+    sms_layout_start(t('My timetable'), $v ? t('Published on :d', ['d' => fdate($v['published_at'])]) : '');
+    if (!$v) echo empty_state(t('No timetable has been published yet.'), 'calendar');
+    else {
+        $entries = tt_entries((int)$v['id'], 'teacher', uid());
+        $perDay = array_count_values(array_map(fn($en) => (int)$en['day'], $entries));
+        $classes = array_unique(array_column($entries, 'cname')); sort($classes);
+        arsort($perDay);
+        $slots = count(tt_teaching_periods(sid())) * count(tt_days(sid()));
+        echo '<div class="row g-3"><div class="col-md-6">' . tt_today_card($entries) . '</div><div class="col-md-6">';
+        echo '<div class="card shadow-sm mb-3"><div class="card-body"><h2 class="h6"><i class="bi bi-calendar-week"></i> ' . e(t('My week')) . '</h2>'
+            . '<div class="tt-stats"><div><b>' . count($entries) . '</b><span>' . e(t('lessons a week')) . '</span></div><div><b>' . count($classes) . '</b><span>' . e(t('classes')) . '</span></div><div><b>' . max(0, $slots - count($entries)) . '</b><span>' . e(t('free periods')) . '</span></div></div>'
+            . ($perDay ? '<div class="small text-muted mt-2">' . e(t('Busiest day: :d (:n lessons).', ['d' => day_name((int)array_key_first($perDay)), 'n' => reset($perDay)])) . '</div>' : '')
+            . ($classes ? '<div class="small mt-1">' . e(t('Classes')) . ': ' . e(implode(', ', $classes)) . '</div>' : '')
+            . '<a class="btn btn-sm btn-outline-primary w-100 mt-3" target="_blank" href="' . e(url('sms/timetable', ['a' => 'pdf', 'mode' => 'teacher', 'key' => uid()])) . '"><i class="bi bi-printer"></i> ' . e(t('Print or download (PDF)')) . '</a></div></div>';
+        echo '</div><div class="col-12"><div class="card shadow-sm"><div class="card-body"><h2 class="h6">' . e(t('Whole week')) . '</h2>'
+            . '<div class="d-none d-md-block">' . tt_grid((int)$v['id'], 'teacher', uid(), false) . '</div><div class="d-md-none">' . tt_daylist($entries, 'teacher') . '</div>'
+            . tt_legend($entries, 'teacher') . '</div></div>'
+            . '<div class="small text-muted mt-2"><i class="bi bi-info-circle"></i> ' . e(t('This timetable is set by the school administration. If something looks wrong, tell them, and they will publish a corrected version. You will get a notification.')) . '</div></div></div>';
+    }
     $subs = all('SELECT sa.*, e.day, p.name pname, c.name cname, s.name sname FROM substitute_assignments sa JOIN timetable_entries e ON e.id=sa.entry_id JOIN periods p ON p.id=e.period_id JOIN classes c ON c.id=e.class_id JOIN subjects s ON s.id=e.subject_id WHERE sa.substitute_id=? AND sa.date>=CURDATE() ORDER BY sa.date', [uid()]);
     if ($subs) {
         echo '<div class="card shadow-sm mt-3"><div class="card-body"><h2 class="h6">' . e(t('Substitution duties')) . '</h2>';
@@ -135,7 +278,10 @@ if (!can('timetable.manage')) {
     sms_layout_start(t('Timetable'), $v ? $v['name'] : '');
     echo '<form class="mb-3" action="index.php"><input type="hidden" name="r" value="sms/timetable"><select class="form-select form-select-sm w-auto" name="class" onchange="this.form.submit()">' . sel(classes_list(), $cls, false) . '</select></form>';
     if ($v) echo '<div class="mb-2"><a class="btn btn-sm btn-light" target="_blank" href="' . e(url('sms/timetable', ['a' => 'pdf', 'mode' => 'class', 'key' => $cls])) . '"><i class="bi bi-file-earmark-pdf"></i> PDF</a></div>';
-    echo $v && $cls ? tt_grid((int)$v['id'], 'class', $cls, false) : empty_state(t('No timetable has been published yet.'), 'calendar');
+    if ($v && $cls) {
+        $entries = tt_entries((int)$v['id'], 'class', $cls);
+        echo '<div class="card shadow-sm"><div class="card-body"><div class="d-none d-md-block">' . tt_grid((int)$v['id'], 'class', $cls, false) . '</div><div class="d-md-none">' . tt_daylist($entries, 'class') . '</div>' . tt_legend($entries, 'class') . '</div></div>';
+    } else echo empty_state(t('No timetable has been published yet.'), 'calendar');
     sms_layout_end();
     exit;
 }
@@ -183,6 +329,21 @@ if (is_post()) {
             $params = ['teacher_id' => (int)$tch['id'], 'max' => max(1, min(12, int_in('mx', 5)))];
             $_POST['note'] = t(':t teaches at most :n periods a day.', ['t' => $tch['name'], 'n' => $params['max']]);
         }
+        if ($kind === 'teacher_unavailable' && int_in('teacher_id')) {
+            $tch = tfind('users', int_in('teacher_id'));
+            $day = int_in('day');
+            if (!in_array($day, tt_days($sid), true)) { flash('error', t('Choose a school day.')); redirect(url('sms/timetable') . '#tt-step3'); }
+            $part = in_array(post('part'), ['all', 'morning', 'afternoon'], true) ? post('part') : 'all';
+            $params = ['teacher_id' => (int)$tch['id'], 'day' => $day, 'part' => $part];
+            $_POST['hard'] = 1;
+            $_POST['note'] = t(':t is not available on :d (:p).', ['t' => $tch['name'], 'd' => day_name($day), 'p' => t(['all' => 'whole day', 'morning' => 'morning', 'afternoon' => 'afternoon'][$part])]);
+        }
+        if ($kind === 'subject_morning' && int_in('subject_id')) {
+            $sub = tfind('subjects', int_in('subject_id'));
+            $params = ['subject_id' => (int)$sub['id']];
+            $_POST['hard'] = 0;
+            $_POST['note'] = t('Prefer :s in the morning.', ['s' => $sub['name']]);
+        }
         if (!in_array($kind, ['teacher_unavailable', 'teacher_max_day', 'subject_morning'], true)) abort(400);
         insert('timetable_constraints', ['school_id' => $sid, 'kind' => $kind, 'params' => json_encode($params), 'hard' => (int)post('hard'), 'weight' => max(1, (int)post('weight', 1)), 'note' => mb_substr((string)post('note'), 0, 255), 'source' => post('source') === 'ai' ? 'ai' : 'admin']);
         if ($kind === 'teacher_unavailable' && !empty($params['teacher_id'])) {
@@ -194,14 +355,23 @@ if (is_post()) {
             }
         }
         audit('timetable.constraint_add', 'timetable_constraint', null, 'success', ['kind' => $kind]);
-        flash('success', t('Constraint added.'));
-        redirect(url('sms/timetable'));
+        flash('success', t('Rule added. It will be used the next time you create a timetable.'));
+        redirect(url('sms/timetable') . '#tt-step3');
     }
     if ($a === 'constraint_del') {
         $c = tfind('timetable_constraints', int_in('id'));
         q('DELETE FROM timetable_constraints WHERE id=?', [$c['id']]);
-        flash('success', t('Constraint removed.'));
-        redirect(url('sms/timetable'));
+        // An unavailability rule also blocked periods on the teacher's availability grid; free them again
+        $p = json_decode((string)$c['params'], true) ?: [];
+        if ($c['kind'] === 'teacher_unavailable' && !empty($p['teacher_id']) && !empty($p['day'])) {
+            foreach (tt_teaching_periods($sid) as $per) {
+                if (($p['part'] ?? 'all') === 'all' || ($p['part'] === 'morning' && $per['start_time'] < '12:00:00') || ($p['part'] === 'afternoon' && $per['start_time'] >= '12:00:00')) {
+                    q('DELETE FROM teacher_unavailability WHERE school_id=? AND teacher_id=? AND day=? AND period_id=?', [$sid, (int)$p['teacher_id'], (int)$p['day'], $per['id']]);
+                }
+            }
+        }
+        flash('success', t('Rule removed.'));
+        redirect(url('sms/timetable') . '#tt-step3');
     }
     if ($a === 'entry_save') {
         $id = int_in('id');
@@ -329,7 +499,17 @@ if ($a === 'version') {
     $clashIds = [];
     foreach ($conf as $c) $clashIds = array_merge($clashIds, $c['entry_ids']);
     $diag = json_decode((string)$v['diagnostics'], true) ?: [];
-    sms_layout_start($v['name'], t('Status') . ': ' . t(ucfirst($v['status'])) . ' · ' . t('Solver') . ': ' . ($v['solver'] ?? '—'));
+    $statusHelp = ['draft' => t('Draft: only administrators can see it. Check it, fix anything in red, then publish.'), 'published' => t('Published: teachers, parents and students see this timetable.'), 'archived' => t('Archived: an old version, kept for reference.')][$v['status']] ?? '';
+    sms_layout_start($v['name'], $statusHelp);
+    echo '<div class="mb-2 no-print"><a class="small" href="' . e(url('sms/timetable')) . '"><i class="bi bi-arrow-left"></i> ' . e(t('Timetable builder')) . '</a></div>';
+    // Summary in one sentence: can this be published?
+    $placed = (int) val('SELECT COUNT(*) FROM timetable_entries WHERE version_id=?', [$v['id']]);
+    $unplacedN = count($diag['unplaced'] ?? []);
+    if ($v['status'] === 'draft') {
+        if ($conf) echo '<div class="alert alert-danger d-flex gap-3 align-items-start"><i class="bi bi-x-octagon fs-4"></i><div><b>' . e(t('Not ready yet: :n clash(es) to fix.', ['n' => count($conf)])) . '</b><div class="small">' . e(t('A clash means a teacher, class or room is in two places at once. Click a lesson below to move it.')) . '</div></div></div>';
+        elseif ($unplacedN) echo '<div class="alert alert-warning d-flex gap-3 align-items-start"><i class="bi bi-exclamation-triangle fs-4"></i><div><b>' . e(t(':p lessons placed, :n could not be placed.', ['p' => $placed, 'n' => $unplacedN])) . '</b><div class="small">' . e(t('Nothing clashes, but some lessons have no slot. See “What could not be done” below, fix the cause and create the timetable again, or add the missing lessons by hand.')) . '</div></div></div>';
+        else echo '<div class="alert alert-success d-flex gap-3 align-items-start"><i class="bi bi-check-circle fs-4"></i><div><b>' . e(t('Ready to publish: all :p lessons placed, no clashes.', ['p' => $placed])) . '</b><div class="small">' . e(t('Check a few classes and teachers below. When you are happy, click Publish: teachers are notified and parents see it straight away.')) . '</div></div></div>';
+    }
     echo '<div class="d-flex flex-wrap gap-2 mb-3 no-print"><div class="btn-group btn-group-sm">';
     foreach (['class' => 'By class', 'teacher' => 'By teacher', 'room' => 'By room'] as $m => $l) echo '<a class="btn ' . ($m === $mode ? 'btn-primary' : 'btn-light') . '" href="' . e(url('sms/timetable', ['a' => 'version', 'id' => $v['id'], 'mode' => $m])) . '">' . e(t($l)) . '</a>';
     echo '</div><form action="index.php"><input type="hidden" name="r" value="sms/timetable"><input type="hidden" name="a" value="version"><input type="hidden" name="id" value="' . (int)$v['id'] . '"><input type="hidden" name="mode" value="' . e($mode) . '"><select class="form-select form-select-sm" name="key" onchange="this.form.submit()">' . sel($opts, $key, false) . '</select></form>';
@@ -342,16 +522,19 @@ if ($a === 'version') {
     if ($v['status'] !== 'archived') echo post_button(url('sms/timetable', ['a' => 'archive']), e(t('Archive')), 'btn-sm btn-light', t('Archive this version?'), ['id' => $v['id']]);
     echo '<a class="btn btn-sm btn-light" target="_blank" href="' . e(url('sms/timetable', ['a' => 'pdf', 'version' => $v['id'], 'mode' => $mode, 'key' => $key])) . '"><i class="bi bi-file-earmark-pdf"></i> PDF</a><a class="btn btn-sm btn-light" target="_blank" href="' . e(url('sms/timetable', ['a' => 'pdf', 'version' => $v['id'], 'mode' => $mode, 'all' => 1])) . '"><i class="bi bi-files"></i> ' . e(t('All (PDF)')) . '</a></div></div>';
     if ($conf) {
-        echo '<div class="alert alert-danger"><strong>' . e(t(':n hard conflict(s) detected', ['n' => count($conf)])) . '</strong><ul class="mb-0 small">';
-        foreach ($conf as $c) echo '<li>' . e(t(ucfirst($c['type']))) . ' · ' . e(day_name($c['day'])) . ' · ' . e((string)val('SELECT name FROM periods WHERE id=?', [$c['period_id']])) . ' · ' . e(t('entries')) . ' #' . e(implode(', #', $c['entry_ids'])) . '</li>';
-        echo '</ul></div>';
+        echo '<div class="card shadow-sm border-danger mb-3"><div class="card-body"><h2 class="h6 text-danger"><i class="bi bi-exclamation-octagon"></i> ' . e(t('Clashes to fix')) . '</h2><ul class="mb-0">';
+        foreach ($conf as $c) echo tt_conflict_html($c);
+        echo '</ul></div></div>';
     }
-    echo '<div class="card shadow-sm"><div class="card-body">' . tt_grid((int)$v['id'], $mode, $key, $v['status'] === 'draft', $clashIds) . '</div></div>';
+    $gridEntries = tt_entries((int)$v['id'], $mode, $key);
+    echo '<div class="card shadow-sm"><div class="card-body">' . tt_grid((int)$v['id'], $mode, $key, $v['status'] === 'draft', $clashIds) . tt_legend($gridEntries, $mode)
+        . ($v['status'] === 'draft' ? '<div class="small text-muted mt-2 no-print"><i class="bi bi-info-circle"></i> ' . e(t('Click “Edit” on a lesson to move it, or “+” in an empty box to add one. Red = clash. The lock icon means the lesson stays where it is when you create the timetable again.')) . '</div>' : '') . '</div></div>';
     if ($diag) {
-        echo '<div class="card shadow-sm mt-3 no-print"><div class="card-body"><h2 class="h6">' . e(t('Solver diagnostics')) . '</h2>';
-        if (!empty($diag['stats'])) echo '<div class="small text-muted mb-2">' . e(t('Engine')) . ': ' . e($diag['stats']['engine'] ?? '') . ' · ' . e(t('lesson units')) . ': ' . (int)($diag['stats']['units'] ?? 0) . ' · ' . e(t('teacher gaps')) . ': ' . (int)($diag['stats']['teacher_gaps'] ?? 0) . ' · ' . e($diag['stats']['seconds'] ?? '') . 's</div>';
-        foreach ($diag['diagnostics'] ?? [] as $d) echo '<div class="small"><span class="badge text-bg-' . ($d['level'] === 'error' ? 'danger' : 'warning') . '">' . e(t($d['level'])) . '</span> ' . e($d['msg']) . '</div>';
-        if (empty($diag['diagnostics'])) echo '<div class="small text-success"><i class="bi bi-check-circle"></i> ' . e(t('All hard constraints satisfied.')) . '</div>';
+        echo '<div class="card shadow-sm mt-3 no-print"><div class="card-body"><h2 class="h6">' . e(empty($diag['diagnostics']) ? t('Generator report') : t('What could not be done')) . '</h2>';
+        foreach ($diag['diagnostics'] ?? [] as $d) echo '<div class="d-flex gap-2 small mb-1"><i class="bi bi-' . ($d['level'] === 'error' ? 'x-circle text-danger' : 'exclamation-triangle text-warning') . '"></i><span>' . e($d['msg']) . '</span></div>';
+        if (empty($diag['diagnostics'])) echo '<div class="small text-success"><i class="bi bi-check-circle"></i> ' . e(t('Every rule was respected: no teacher, class or room is double-booked, and everyone’s availability is respected.')) . '</div>';
+        else echo '<div class="small text-muted mt-2">' . e(t('Usual fixes: assign a teacher to the subject, give an overloaded teacher fewer classes or more free time, or reduce periods per week in the curriculum. Then create the timetable again.')) . '</div>';
+        if (!empty($diag['stats'])) echo '<details class="mt-2"><summary class="small text-muted">' . e(t('Details')) . '</summary><div class="small text-muted">' . e(t('Lessons to place')) . ': ' . (int)($diag['stats']['units'] ?? 0) . ' · ' . e(t('Free periods between a teacher’s lessons (lower is better)')) . ': ' . (int)($diag['stats']['teacher_gaps'] ?? 0) . ' · ' . e(t('Time taken')) . ': ' . e($diag['stats']['seconds'] ?? '') . 's · ' . e($diag['stats']['engine'] ?? '') . '</div></details>';
         if (!empty($diag['diagnostics'])) {
             if (get('explain')) {
                 $txt = implode("\n", array_map(fn($d) => '- ' . $d['msg'], $diag['diagnostics']));
@@ -388,78 +571,104 @@ if ($a === 'substitutes') {
     exit;
 }
 
-// ----------------------------------------------------------------- Index (admin)
+// ----------------------------------------------------------------- Index (admin): the timetable builder
 $versions = all('SELECT v.*, u.name by_name, (SELECT COUNT(*) FROM timetable_entries e WHERE e.version_id=v.id) n FROM timetable_versions v LEFT JOIN users u ON u.id=v.created_by WHERE v.school_id=? ORDER BY v.created_at DESC LIMIT 30', [$sid]);
 $constraints = all('SELECT * FROM timetable_constraints WHERE school_id=? ORDER BY created_at DESC', [$sid]);
-$proposal = null;
-if (get('nl')) {
-    $proposal = tt_parse_preference((string)get('nl'), $sid);
-}
-sms_layout_start(t('Timetable'), t('Constraint solver · versions · publication'));
+$proposal = get('nl') ? tt_parse_preference((string)get('nl'), $sid) : null;
+$ready = tt_readiness($sid);
+$pub = latest_published();
+$periodsNow = all('SELECT * FROM periods WHERE school_id=? ORDER BY sort, start_time', [$sid]);
 $teachersMap = teachers_list();
 $subjectsMap = subjects_list();
+$dayOpts = [];
+foreach (tt_days($sid) as $d) $dayOpts[$d] = day_name($d);
+$issuesOf = fn(int $s) => array_values(array_filter($ready['issues'], fn($i) => $i['step'] === $s));
+$step = function (int $n, string $title, string $sub, bool $ok, string $body, bool $optional = false) {
+    return '<div class="card shadow-sm mb-3 tt-step" id="tt-step' . $n . '"><div class="card-body"><div class="d-flex gap-3 align-items-start">'
+        . '<div class="tt-step-num ' . ($ok ? 'ok' : 'todo') . '">' . ($ok ? '<i class="bi bi-check-lg"></i>' : $n) . '</div><div class="flex-grow-1 min-w-0">'
+        . '<h2 class="h6 mb-1">' . e($title) . ($optional ? ' <span class="badge text-bg-light">' . e(t('Optional')) . '</span>' : '') . '</h2><div class="small text-muted mb-3">' . e($sub) . '</div>' . $body . '</div></div></div></div>';
+};
+$issueList = function (array $issues): string {
+    $h = '';
+    foreach ($issues as $i) $h .= '<div class="tt-issue"><i class="bi bi-exclamation-circle"></i><span class="flex-grow-1">' . e($i['msg']) . '</span><a class="btn btn-sm btn-outline-primary" href="' . e($i['fix']) . '">' . e($i['label']) . '</a></div>';
+    return $h;
+};
+$statusWord = ['draft' => t('Draft · only you see it'), 'published' => t('Published · everyone sees it'), 'archived' => t('Archived')];
+sms_layout_start(t('Timetable builder'), t('Four steps: set the school day, check subjects and teachers, add teachers’ wishes, then let CREDORA build a timetable with no clashes.'));
 ?>
 <div class="row g-3">
-  <div class="col-lg-7">
-    <div class="card shadow-sm"><div class="card-body">
-      <h2 class="h6"><?= e(t('Generate a timetable')) ?></h2>
-      <p class="small text-muted"><?= e(t('The solver uses classes, curriculum (periods per week, double periods), teacher assignments, availability, rooms and the constraints on the right. Hard rules are never broken; if they cannot all be met you get diagnostics instead of clashes.')) ?></p>
-      <form method="post" action="<?= e(url('sms/timetable', ['a' => 'generate'])) ?>" class="row g-2"><?= csrf_field() ?>
-        <div class="col-md-5"><input class="form-control" name="name" placeholder="<?= e(t('Version name')) ?>" value="<?= e((current_term()['name'] ?? '') . ' v' . (count($versions) + 1)) ?>"></div>
-        <div class="col-md-4"><select class="form-select" name="lock_from"><?= sel(pairs('SELECT id, name FROM timetable_versions WHERE school_id=? ORDER BY created_at DESC', [$sid]), '', true, t('Keep locked lessons from…')) ?></select></div>
-        <div class="col-md-3"><select class="form-select" name="engine"><option value="solver"><?= e(t('Auto-generate')) ?></option><option value="manual"><?= e(t('Blank (manual)')) ?></option></select></div>
-        <div class="col-12"><button class="btn btn-primary"><i class="bi bi-cpu"></i> <?= e(t('Generate')) ?></button> <a class="btn btn-light" href="<?= e(url('sms/timetable', ['a' => 'substitutes'])) ?>"><i class="bi bi-person-check"></i> <?= e(t('Substitutes')) ?></a>
-          <?php if (!school_has('solver')): ?><span class="badge text-bg-warning ms-2"><?= e(t('The timetable solver is not included in your plan')) ?></span><?php endif; ?></div>
-      </form>
-    </div></div>
-    <div class="card shadow-sm mt-3"><div class="card-body">
-      <h2 class="h6"><?= e(t('Versions')) ?></h2>
-      <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th><?= e(t('Name')) ?></th><th><?= e(t('Status')) ?></th><th><?= e(t('Lessons')) ?></th><th><?= e(t('Conflicts')) ?></th><th><?= e(t('Created')) ?></th></tr></thead><tbody>
-      <?php foreach ($versions as $v): ?><tr><td><a href="<?= e(url('sms/timetable', ['a' => 'version', 'id' => $v['id']])) ?>"><?= e($v['name']) ?></a><div class="x-small text-muted"><?= e($v['solver']) ?></div></td><td><?= badge($v['status']) ?></td><td><?= (int)$v['n'] ?></td><td><?= $v['hard_conflicts'] ? '<span class="text-danger">' . (int)$v['hard_conflicts'] . '</span>' : '0' ?></td><td class="small"><?= e(fdate($v['created_at'], true)) ?><br><?= e($v['by_name']) ?></td></tr><?php endforeach; ?>
-      <?php if (!$versions): ?><tr><td colspan="5"><?= empty_state(t('No timetable versions yet.')) ?></td></tr><?php endif; ?>
-      </tbody></table></div>
-    </div></div>
+  <div class="col-lg-8">
+<?php
+// Step 1 · the school day
+$b = '';
+if ($periodsNow) {
+    $b .= '<div class="d-flex flex-wrap gap-1 mb-2">';
+    foreach ($periodsNow as $p) $b .= '<span class="chip"' . ($p['is_break'] ? ' style="background:#FFF1D6;color:#9A6200"' : '') . '>' . e($p['name']) . ' ' . e(substr($p['start_time'], 0, 5)) . '–' . e(substr($p['end_time'], 0, 5)) . '</span>';
+    $b .= '</div><div class="small mb-2">' . e(t(':p lesson periods a day × :d school days = :s lesson slots a week for each class.', ['p' => $ready['periods'], 'd' => $ready['days'], 's' => $ready['slots']])) . '</div>';
+}
+$b .= '<details' . ($periodsNow ? '' : ' open') . '><summary class="small text-primary mb-2">' . e($periodsNow ? t('Change the school day (start time, lesson length, breaks)') : t('Build the school day')) . '</summary>' . bell_schedule_form(url('sms/timetable', ['a' => 'bell']), (bool) val('SELECT 1 FROM timetable_entries WHERE school_id=? LIMIT 1', [$sid])) . '</details>';
+echo $step(1, t('The school day'), t('When lessons start, how long they last, and when the breaks are.'), (bool)$periodsNow, $b);
+
+// Step 2 · what each class studies, and who teaches it
+$b = '<div class="tt-stats mb-3"><div><b>' . $ready['classes'] . '</b><span>' . e(t('classes')) . '</span></div><div><b>' . $ready['subjects'] . '</b><span>' . e(t('subjects across classes')) . '</span></div><div><b>' . $ready['lessons'] . '</b><span>' . e(t('lessons a week to place')) . '</span></div><div><b>' . $ready['teachers'] . '</b><span>' . e(t('teachers')) . '</span></div></div>';
+$b .= $issuesOf(2) ? $issueList($issuesOf(2)) : '<div class="small text-success mb-2"><i class="bi bi-check-circle"></i> ' . e(t('Every subject has a teacher, and every class fits in the week.')) . '</div>';
+$b .= '<div class="d-flex flex-wrap gap-2 mt-2"><a class="btn btn-sm btn-light" href="' . e(url('sms/academic', ['a' => 'curriculum'])) . '"><i class="bi bi-journal-bookmark"></i> ' . e(t('Subjects and periods per week')) . '</a><a class="btn btn-sm btn-light" href="' . e(url('sms/staff')) . '"><i class="bi bi-person-video3"></i> ' . e(t('Teachers and their classes')) . '</a></div>';
+echo $step(2, t('Subjects and teachers'), t('CREDORA reads what each class studies (periods per week) and which teacher teaches it.'), !$issuesOf(2) && $ready['subjects'] > 0, $b);
+
+// Step 3 · teachers' wishes
+$b = $issueList($issuesOf(3));
+foreach ($constraints as $c) $b .= '<div class="tt-rule"><span class="badge ' . ($c['hard'] ? 'text-bg-danger' : 'text-bg-secondary') . '">' . e($c['hard'] ? t('Must') : t('If possible')) . '</span><span class="flex-grow-1">' . e($c['note'] ?: $c['kind']) . '</span>' . post_button(url('sms/timetable', ['a' => 'constraint_del']), '<i class="bi bi-trash"></i>', 'btn-sm btn-link text-danger', t('Remove this rule?'), ['id' => $c['id']]) . '</div>';
+if (!$constraints) $b .= '<div class="small text-muted mb-2">' . e(t('No special wishes yet. CREDORA always makes sure nobody is in two places at once.')) . '</div>';
+$form = fn(string $kind, string $fields) => '<form method="post" action="' . e(url('sms/timetable', ['a' => 'constraint_add'])) . '" class="tt-rule-form">' . csrf_field() . '<input type="hidden" name="kind" value="' . $kind . '">' . $fields . '<button class="btn btn-sm btn-outline-primary">' . e(t('Add')) . '</button></form>';
+$b .= '<div class="mt-3 d-grid gap-2">'
+    . $form('teacher_unavailable', '<select class="form-select form-select-sm" name="teacher_id" required>' . sel($teachersMap, '', true, t('Teacher…')) . '</select><span class="small">' . e(t('is not available on')) . '</span><select class="form-select form-select-sm" name="day">' . sel($dayOpts, '', false) . '</select><select class="form-select form-select-sm" name="part"><option value="all">' . e(t('whole day')) . '</option><option value="morning">' . e(t('morning')) . '</option><option value="afternoon">' . e(t('afternoon')) . '</option></select>')
+    . $form('teacher_max_day', '<input type="hidden" name="hard" value="1"><select class="form-select form-select-sm" name="teacher_id" required>' . sel($teachersMap, '', true, t('Teacher…')) . '</select><span class="small">' . e(t('teaches at most')) . '</span><input class="form-control form-control-sm" style="max-width:80px" name="mx" type="number" value="5" min="1" max="10"><span class="small">' . e(t('periods a day')) . '</span>')
+    . $form('subject_morning', '<span class="small">' . e(t('Put')) . '</span><select class="form-select form-select-sm" name="subject_id" required>' . sel($subjectsMap, '', true, t('Subject…')) . '</select><span class="small">' . e(t('in the morning when possible')) . '</span>')
+    . '</div>';
+$b .= '<form action="index.php" class="d-flex gap-2 mt-3"><input type="hidden" name="r" value="sms/timetable"><input class="form-control form-control-sm" name="nl" value="' . e(get('nl', '')) . '" placeholder="' . e(t('Or type it in your own words, e.g. “Mr Tabi is not available on Friday afternoon”')) . '"><button class="btn btn-sm btn-outline-primary text-nowrap"><i class="bi bi-magic"></i> ' . e(t('Understand')) . '</button></form>';
+if (get('nl')) {
+    $b .= $proposal
+        ? '<div class="alert alert-info small mt-2 mb-0">' . e(t('Did you mean:')) . ' <strong>' . e($proposal['summary']) . '</strong><form method="post" action="' . e(url('sms/timetable', ['a' => 'constraint_add'])) . '" class="mt-2">' . csrf_field() . '<input type="hidden" name="kind" value="' . e($proposal['kind']) . '"><input type="hidden" name="params" value="' . e(json_encode($proposal['params'])) . '"><input type="hidden" name="hard" value="' . (int)$proposal['hard'] . '"><input type="hidden" name="note" value="' . e($proposal['summary']) . '"><input type="hidden" name="source" value="ai"><button class="btn btn-sm btn-primary">' . e(t('Yes, add this rule')) . '</button></form></div>'
+        : '<div class="alert alert-warning small mt-2 mb-0">' . e(t('Sorry, I could not understand that. Mention a teacher and a day, a maximum number of periods, or a subject in the morning.')) . '</div>';
+}
+echo $step(3, t('Teachers’ wishes'), t('Days a teacher cannot come, a daily maximum, or subjects best taught in the morning. “Must” rules are never broken; “If possible” rules are followed when they can be.'), !$issuesOf(3), $b, true);
+
+// Step 4 · create
+$blocking = count($ready['issues']);
+$b = '<ul class="small mb-3 ps-3"><li>' . e(t('Every lesson is placed so that no teacher, class or room is in two places at once.')) . '</li><li>' . e(t('Teachers’ wishes and daily maximums are respected, and double periods are kept together.')) . '</li><li>' . e(t('Nothing is shown to teachers or parents until you check it and click Publish.')) . '</li></ul>';
+if ($blocking) $b .= '<div class="alert alert-warning small py-2">' . e(t('You can create a timetable now, but :n problem(s) above mean some lessons will not be placed. Fixing them first gives a complete timetable.', ['n' => $blocking])) . '</div>';
+$b .= '<form method="post" action="' . e(url('sms/timetable', ['a' => 'generate'])) . '">' . csrf_field()
+    . '<div class="row g-2 mb-2"><div class="col-md-6"><label class="form-label small">' . e(t('Name')) . '</label><input class="form-control" name="name" value="' . e((current_term()['name'] ?? t('Timetable')) . ' v' . (count($versions) + 1)) . '"></div>'
+    . '<div class="col-md-6"><label class="form-label small">' . e(t('How?')) . '</label><select class="form-select" name="engine"><option value="solver">' . e(t('Automatically (recommended)')) . '</option><option value="manual">' . e(t('Start empty, I will place lessons myself')) . '</option></select></div></div>'
+    . ($versions ? '<details class="mb-2"><summary class="small text-muted">' . e(t('Keep some lessons where they are')) . '</summary><div class="small text-muted my-1">' . e(t('Lessons you locked in an earlier version stay in place; everything else is rebuilt around them.')) . '</div><select class="form-select form-select-sm" name="lock_from">' . sel(pairs('SELECT id, name FROM timetable_versions WHERE school_id=? ORDER BY created_at DESC', [$sid]), '', true, t('Don’t keep any')) . '</select></details>' : '')
+    . '<button class="btn btn-primary btn-lg"><i class="bi bi-magic"></i> ' . e(t('Create the timetable')) . '</button>'
+    . (!school_has('solver') ? '<div class="small text-warning mt-2"><i class="bi bi-info-circle"></i> ' . e(t('Automatic creation is part of the Professional plan. On your plan you get an empty timetable to fill in by hand.')) . '</div>' : '')
+    . '</form>';
+echo $step(4, t('Create the timetable'), t('Takes a few seconds. You get a draft to check before anyone sees it.'), (bool)$versions, $b);
+?>
   </div>
-  <div class="col-lg-5">
-    <?php $pub = latest_published(); $periodsNow = all('SELECT * FROM periods WHERE school_id=? ORDER BY sort, start_time', [$sid]); ?>
+  <div class="col-lg-4">
     <div class="card shadow-sm mb-3"><div class="card-body">
-      <h2 class="h6"><i class="bi bi-file-earmark-pdf text-primary"></i> <?= e(t('Print timetables')) ?></h2>
+      <h2 class="h6"><i class="bi bi-broadcast text-success"></i> <?= e(t('Timetable in use')) ?></h2>
       <?php if ($pub): ?>
-        <p class="small text-muted mb-2"><?= e(t('Published version:')) ?> <strong><?= e($pub['name']) ?></strong></p>
-        <div class="d-flex flex-wrap gap-2">
-          <a class="btn btn-sm btn-primary" target="_blank" href="<?= e(url('sms/timetable', ['a' => 'pdf', 'mode' => 'class', 'all' => 1])) ?>"><i class="bi bi-people"></i> <?= e(t('All class timetables')) ?></a>
-          <a class="btn btn-sm btn-outline-primary" target="_blank" href="<?= e(url('sms/timetable', ['a' => 'pdf', 'mode' => 'teacher', 'all' => 1])) ?>"><i class="bi bi-person-video3"></i> <?= e(t('All teachers’ personal timetables')) ?></a>
-          <a class="btn btn-sm btn-outline-primary" target="_blank" href="<?= e(url('sms/timetable', ['a' => 'pdf', 'mode' => 'room', 'all' => 1])) ?>"><i class="bi bi-door-open"></i> <?= e(t('Room timetables')) ?></a>
+        <div class="mb-2"><a href="<?= e(url('sms/timetable', ['a' => 'version', 'id' => $pub['id']])) ?>"><strong><?= e($pub['name']) ?></strong></a><div class="small text-muted"><?= e(t('Published on :d', ['d' => fdate($pub['published_at'])])) ?></div></div>
+        <div class="d-grid gap-2">
+          <a class="btn btn-sm btn-primary" target="_blank" href="<?= e(url('sms/timetable', ['a' => 'pdf', 'mode' => 'class', 'all' => 1])) ?>"><i class="bi bi-printer"></i> <?= e(t('Print all class timetables')) ?></a>
+          <a class="btn btn-sm btn-outline-primary" target="_blank" href="<?= e(url('sms/timetable', ['a' => 'pdf', 'mode' => 'teacher', 'all' => 1])) ?>"><i class="bi bi-person-video3"></i> <?= e(t('Print every teacher’s timetable')) ?></a>
+          <a class="btn btn-sm btn-outline-primary" target="_blank" href="<?= e(url('sms/timetable', ['a' => 'pdf', 'mode' => 'room', 'all' => 1])) ?>"><i class="bi bi-door-open"></i> <?= e(t('Print room timetables')) ?></a>
+          <a class="btn btn-sm btn-light" href="<?= e(url('sms/timetable', ['a' => 'substitutes'])) ?>"><i class="bi bi-person-check"></i> <?= e(t('A teacher is absent: find a substitute')) ?></a>
         </div>
-      <?php else: ?><div class="small text-muted"><?= e(t('Publish a timetable version to print class and personal timetables.')) ?></div><?php endif; ?>
-    </div></div>
-    <div class="card shadow-sm mb-3"><div class="card-body">
-      <h2 class="h6"><i class="bi bi-bell text-primary"></i> <?= e(t('Bell schedule')) ?></h2>
-      <?php if ($periodsNow): ?><div class="d-flex flex-wrap gap-1 mb-2"><?php foreach ($periodsNow as $p): ?><span class="chip"<?= $p['is_break'] ? ' style="background:#FFF1D6;color:#9A6200"' : '' ?>><?= e($p['name']) ?> <?= e(substr($p['start_time'], 0, 5)) ?>–<?= e(substr($p['end_time'], 0, 5)) ?></span><?php endforeach; ?></div><?php endif; ?>
-      <details<?= $periodsNow ? '' : ' open' ?>><summary class="small text-primary mb-2"><?= e($periodsNow ? t('Rebuild the school day (short and long break)') : t('Build the school day')) ?></summary>
-        <?= bell_schedule_form(url('sms/timetable', ['a' => 'bell']), (bool) val('SELECT 1 FROM timetable_entries WHERE school_id=? LIMIT 1', [$sid])) ?>
-      </details>
+      <?php else: ?><div class="small text-muted"><?= e(t('Nothing published yet. Teachers and parents will see the timetable once you publish one.')) ?></div><?php endif; ?>
     </div></div>
     <div class="card shadow-sm"><div class="card-body">
-      <h2 class="h6"><i class="bi bi-stars"></i> <?= e(t('Describe a preference')) ?></h2>
-      <form action="index.php" class="d-flex gap-2"><input type="hidden" name="r" value="sms/timetable"><input class="form-control form-control-sm" name="nl" value="<?= e(get('nl', '')) ?>" placeholder="<?= e(t('e.g. Mr Tabi is not available on Friday afternoon')) ?>"><button class="btn btn-sm btn-outline-primary"><?= e(t('Propose')) ?></button></form>
-      <?php if (get('nl')): ?>
-        <?php if ($proposal): ?>
-          <div class="alert alert-info small mt-2 mb-0"><?= e(t('Proposed rule:')) ?> <strong><?= e($proposal['summary']) ?></strong> (<?= e($proposal['hard'] ? t('hard') : t('soft')) ?>)
-            <form method="post" action="<?= e(url('sms/timetable', ['a' => 'constraint_add'])) ?>" class="mt-2"><?= csrf_field() ?><input type="hidden" name="kind" value="<?= e($proposal['kind']) ?>"><input type="hidden" name="params" value="<?= e(json_encode($proposal['params'])) ?>"><input type="hidden" name="hard" value="<?= (int)$proposal['hard'] ?>"><input type="hidden" name="note" value="<?= e($proposal['summary']) ?>"><input type="hidden" name="source" value="ai"><button class="btn btn-sm btn-primary"><?= e(t('Accept rule')) ?></button></form></div>
-        <?php else: ?><div class="alert alert-warning small mt-2 mb-0"><?= e(t('Could not turn that into a rule. Mention a teacher and day, a maximum number of periods, or a subject in the morning.')) ?></div><?php endif; ?>
-      <?php endif; ?>
-      <hr>
-      <h2 class="h6"><?= e(t('Constraints')) ?></h2>
-      <?php foreach ($constraints as $c): $p = json_decode($c['params'], true) ?: []; ?>
-        <div class="d-flex justify-content-between align-items-center border-bottom py-1 small"><span><span class="badge text-bg-<?= $c['hard'] ? 'danger' : 'secondary' ?>"><?= e($c['hard'] ? t('hard') : t('soft')) ?></span> <?= e($c['note'] ?: $c['kind']) ?><?= $c['source'] === 'ai' ? ' <i class="bi bi-stars text-primary" title="AI"></i>' : '' ?></span><?= post_button(url('sms/timetable', ['a' => 'constraint_del']), '<i class="bi bi-x"></i>', 'btn-sm btn-link text-danger', '', ['id' => $c['id']]) ?></div>
-      <?php endforeach; if (!$constraints) echo '<div class="small text-muted">' . e(t('Built-in hard rules always apply: no class, teacher or room clash; teacher availability; daily maximums; weekly periods; double periods.')) . '</div>'; ?>
-      <form method="post" action="<?= e(url('sms/timetable', ['a' => 'constraint_add'])) ?>" class="row g-2 mt-2"><?= csrf_field() ?>
-        <input type="hidden" name="kind" value="teacher_max_day"><input type="hidden" name="hard" value="1">
-        <div class="col-7"><select class="form-select form-select-sm" name="teacher_id" required><?= sel($teachersMap, '', true, t('Teacher max/day')) ?></select></div>
-        <div class="col-2"><input class="form-control form-control-sm" name="mx" type="number" value="5" min="1" max="10"></div>
-        <div class="col-3"><button class="btn btn-sm btn-outline-primary w-100"><?= e(t('Add')) ?></button></div>
-      </form>
+      <h2 class="h6"><?= e(t('Your timetables')) ?></h2>
+      <?php foreach ($versions as $v): ?>
+        <a class="tt-version d-block text-decoration-none" href="<?= e(url('sms/timetable', ['a' => 'version', 'id' => $v['id']])) ?>">
+          <div class="d-flex justify-content-between gap-2"><strong class="text-body"><?= e($v['name']) ?></strong><?= badge($v['status']) ?></div>
+          <div class="small text-muted"><?= e($statusWord[$v['status']] ?? '') ?> · <?= (int)$v['n'] ?> <?= e(t('lessons')) ?><?= $v['hard_conflicts'] ? ' · <span class="text-danger">' . e(t(':n clash(es)', ['n' => (int)$v['hard_conflicts']])) . '</span>' : '' ?></div>
+          <div class="x-small text-muted"><?= e(fdate($v['created_at'], true)) ?> · <?= e($v['by_name']) ?></div>
+        </a>
+      <?php endforeach; if (!$versions) echo '<div class="small text-muted">' . e(t('None yet. Follow the steps to create your first timetable.')) . '</div>'; ?>
     </div></div>
   </div>
 </div>
