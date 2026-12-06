@@ -77,7 +77,8 @@ The three are linked by **My School**, a single sign-on gateway (OpenID Connect 
 - **Multi-school and multi-campus:** every query is scoped to its school (tenant isolation, with audited denial of cross-school access).
 - **Admissions and records:** applications, enrolment, student and staff records, guardians with verified parent links, documents.
 - **Academic setup:** classes, subjects, coefficients, rooms, academic years and terms.
-- **Timetables:** a built-in constraint solver, with an optional Google OR-Tools CP-SAT service for large schools.
+- **Timetables:** a 4-step builder in plain language (school day → subjects and teachers, with a readiness checklist → teachers’ wishes → create), a built-in constraint solver (optional Google OR-Tools CP-SAT service for large schools), clashes explained as sentences, colour-coded grids, and a teacher view with Today / Now / Next.
+- **Teacher self-service:** teachers mark their own availability, and **swap lessons** with a colleague who teaches the same class that day (only clash-free swaps are offered; the colleague accepts, the administration approves).
 - **Lessons and assignments:** lesson plans, teaching resources, homework with online submissions and grading.
 - **Calendar, notices and messaging** between school, teachers and parents.
 - **Reports and audit log** for every sensitive action.
@@ -102,6 +103,11 @@ The three are linked by **My School**, a single sign-on gateway (OpenID Connect 
 - Fee structures, invoices, discounts, and **receipts with verification codes**.
 - **Mobile Money (MTN MoMo and Orange Money) through Campay:** the parent pays from the phone; callbacks are signature-checked and idempotent (a duplicate callback never creates a second payment); the receipt is issued and the balance updated instantly.
 - Cash and bank payments, reconciliation, **refunds and reversals with owner approval** (originals are never edited), expenses and **payroll**.
+- **Instalment plans and moratoriums:** a parent asks to spread the balance over dated instalments (or the bursary sets one up); finance adjusts and approves; the school issues a bilingual **moratorium** (payment commitment) with signatures and a verification QR code. Payments are applied to instalments automatically, parents get reminders 3 days before each instalment and a notice when one is missed, and a plan more than 15 days late lapses. Families keeping to their plan are not flagged as overdue.
+
+### 📞 USSD for parents without smartphones
+- Parents dial the school’s USSD code (Africa’s Talking) from the phone number saved in their account and see **fees and the next instalment, latest results, attendance and the latest notice**, in English or French, with no internet.
+- A 4-digit PIN protects shared phones. It is created on the first call after confirming a child’s date of birth, stored hashed, and locked for 30 minutes after 3 wrong tries. Parents can reset it from their account.
 
 ### 🏢 School operations
 - **Library:** catalogue, loans and returns, overdue reminders.
@@ -213,6 +219,9 @@ php cron.php
 | `push.fcm_service_account` | Path to the Firebase service-account JSON, for push to the Android apps. Keep it outside the web root |
 | `payments.mode` | `simulate` (full offline flow, no money moves) · `sandbox` · `live` (Campay) |
 | `payments.campay_user/pass`, `payments.webhook_secret` | Campay credentials. Set the callback URL to `BASE_URL/index.php?r=api/payment_webhook` |
+| `mail.driver` / `mail.smtp` | `smtp` with a real mailbox (recommended), `mail`, or `log` |
+| `ussd.enabled`, `ussd.key` | USSD for parents. Callback URL: `BASE_URL/index.php?r=api/ussd&key=<key>` |
+| `security_https`, `trust_proxy`, `backup.*` | Force HTTPS · honour Cloudflare/proxy HTTPS · daily database backups |
 | `ai.provider` | `none` · `openai` (any compatible endpoint) · `anthropic` |
 | `solver.engine` | `php` (built-in) or `ortools`, with automatic fall-back to `php` |
 | `security.*` | Login lockout, idle timeout, My School launch-token lifetime |

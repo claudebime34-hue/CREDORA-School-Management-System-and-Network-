@@ -45,6 +45,8 @@ function scheduled_jobs(): array
             $done[] = 'stock ' . $s['school_id'];
         }
     }
+    // Fee instalment plans: reminders, late notices, completion, default
+    $done = array_merge($done, feeplan_jobs());
     // Database backup: once a day, if enabled in config
     if (config('backup.enabled') && !is_file(EDV_ROOT . '/storage/backups/credora-' . date('Y-m-d') . '.sql.gz')) {
         $r = database_backup();

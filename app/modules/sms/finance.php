@@ -194,6 +194,8 @@ if (is_post()) {
     if ($a === 'reminders') {
         require_perm('finance.manage');
         $rows = all("SELECT i.student_id, SUM(i.total-i.paid) bal FROM invoices i WHERE i.school_id=? AND i.status IN ('unpaid','partial') AND i.due_date < CURDATE() GROUP BY i.student_id HAVING bal>0", [$sid]);
+        // Families keeping to an approved payment plan get their own instalment reminders instead
+        $rows = array_values(array_filter($rows, fn($r) => !feeplan_on_track((int)$r['student_id'])));
         foreach ($rows as $r) {
             $n = (string) val('SELECT CONCAT(first_name, " ", last_name) FROM students WHERE id=?', [$r['student_id']]);
             notify_guardians((int)$r['student_id'], t('School fees reminder'), t('Outstanding balance for :n: :b. Thank you for settling it.', ['n' => $n, 'b' => money($r['bal'])]), url('sms/parent', ['a' => 'fees', 'id' => $r['student_id']]), ['email', 'sms']);

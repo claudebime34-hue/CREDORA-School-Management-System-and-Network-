@@ -7,7 +7,7 @@
 $type = (string) get('t', '');
 $id = (int) get('id', 0);
 $code = strtoupper(trim((string) get('c', '')));
-$labels = ['receipt' => t('Payment receipt'), 'student' => t('Student document (ID card or certificate)'), 'staff' => t('Staff ID card'), 'report_card' => t('Report card'), 'transcript' => t('Academic transcript'), 'ticket' => t('Exam hall ticket')];
+$labels = ['receipt' => t('Payment receipt'), 'student' => t('Student document (ID card or certificate)'), 'staff' => t('Staff ID card'), 'report_card' => t('Report card'), 'transcript' => t('Academic transcript'), 'ticket' => t('Exam hall ticket'), 'moratorium' => t('Moratorium (payment plan)')];
 $result = null; $rows = [];
 
 if ($type !== '' && isset($labels[$type]) && $id > 0 && strlen($code) === 10) {
@@ -40,6 +40,15 @@ if ($type !== '' && isset($labels[$type]) && $id > 0 && strlen($code) === 10) {
                 $rc = one('SELECT rc.*, s.first_name, s.last_name, s.admission_no, t.name tname, c.name cname, sc.name school FROM report_cards rc JOIN students s ON s.id=rc.student_id JOIN terms t ON t.id=rc.term_id JOIN classes c ON c.id=rc.class_id JOIN schools sc ON sc.id=rc.school_id WHERE rc.id=?', [$id]);
                 if ($rc) { $result = $rc['status'] === 'published' ? 'ok' : 'warn'; $school = $rc['school'];
                     $rows = [[t('Student'), mb_strtoupper($rc['last_name']) . ' ' . $rc['first_name'] . ' · ' . $rc['admission_no']], [t('Class'), $rc['cname']], [t('Term'), $rc['tname']], [t('Average'), fmark($rc['average'])], [t('Rank'), $rc['rank_pos'] ? $rc['rank_pos'] . '/' . $rc['class_size'] : '—'], [t('Status'), $rc['status'] === 'published' ? t('Official — published') : t('Withdrawn by the school')]]; }
+                break;
+            case 'moratorium':
+                $fp = one('SELECT p.*, s.first_name, s.last_name, s.admission_no, sc.name school FROM fee_plans p JOIN students s ON s.id=p.student_id JOIN schools sc ON sc.id=p.school_id WHERE p.id=?', [$id]);
+                if ($fp && in_array($fp['status'], ['active', 'completed', 'defaulted', 'cancelled'], true)) {
+                    $result = in_array($fp['status'], ['active', 'completed'], true) ? 'ok' : 'warn'; $school = $fp['school'];
+                    $g = feeplan_progress($fp);
+                    $rows = [[t('Plan no.'), $fp['plan_no']], [t('Student'), mb_strtoupper($fp['last_name']) . ' ' . $fp['first_name'] . ' · ' . $fp['admission_no']], [t('Amount spread'), money($fp['total'], 'XAF')], [t('Instalments'), count($g['rows'])],
+                        [t('Status'), ['active' => t('In force'), 'completed' => t('Fully paid'), 'defaulted' => t('Lapsed: an instalment was not paid'), 'cancelled' => t('Cancelled by the school')][$fp['status']]]];
+                }
                 break;
         }
     }

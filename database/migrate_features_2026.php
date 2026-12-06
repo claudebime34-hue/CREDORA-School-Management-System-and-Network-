@@ -143,6 +143,33 @@ $T("CREATE TABLE IF NOT EXISTS mentorships (
     responded_at DATETIME NULL, UNIQUE KEY uq_mm (mentor_id, mentee_id)
 )");
 
+// ---- Fee instalment plans and moratoriums (signed payment commitments)
+$T("CREATE TABLE IF NOT EXISTS fee_plans (
+    id INT AUTO_INCREMENT PRIMARY KEY, school_id INT NOT NULL, plan_no VARCHAR(40) NOT NULL, student_id INT NOT NULL, guardian_id INT NULL,
+    total INT NOT NULL, starts_at DATETIME NOT NULL, reason TEXT NULL,
+    status ENUM('requested','active','completed','defaulted','declined','cancelled') NOT NULL DEFAULT 'requested',
+    requested_by INT NULL, created_by INT NULL, decided_by INT NULL, decided_at DATETIME NULL, decision_note VARCHAR(500) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, KEY ix_fp_student (student_id, status), UNIQUE KEY uq_fp_no (school_id, plan_no)
+)");
+$T("CREATE TABLE IF NOT EXISTS fee_plan_installments (
+    id INT AUTO_INCREMENT PRIMARY KEY, school_id INT NOT NULL, plan_id INT NOT NULL, seq TINYINT NOT NULL, due_date DATE NOT NULL, amount INT NOT NULL,
+    reminded_before TINYINT(1) NOT NULL DEFAULT 0, reminded_late TINYINT(1) NOT NULL DEFAULT 0, KEY ix_fpi_plan (plan_id, seq), KEY ix_fpi_due (due_date)
+)");
+
+// ---- Teachers: lesson swap requests (availability itself uses teacher_unavailability)
+$T("CREATE TABLE IF NOT EXISTS lesson_swaps (
+    id INT AUTO_INCREMENT PRIMARY KEY, school_id INT NOT NULL, date DATE NOT NULL, requester_id INT NOT NULL, entry_a INT NOT NULL,
+    target_id INT NOT NULL, entry_b INT NOT NULL, note VARCHAR(500) NULL,
+    status ENUM('pending','accepted','declined','approved','rejected','cancelled') NOT NULL DEFAULT 'pending',
+    decided_by INT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NULL, KEY ix_ls_date (school_id, date)
+)");
+$add('schools', 'availability_self', 'TINYINT(1) NOT NULL DEFAULT 1');
+
+// ---- USSD access for parents without smartphones
+$add('users', 'ussd_pin', 'VARCHAR(255) NULL');
+$add('users', 'ussd_fails', 'TINYINT NOT NULL DEFAULT 0');
+$add('users', 'ussd_locked_until', 'DATETIME NULL');
+
 }
 }
 

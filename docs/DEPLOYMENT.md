@@ -42,13 +42,28 @@ php alerts_test.php email you@example.com
 php alerts_test.php sms 6XXXXXXXX
 ```
 
+### Updating an existing installation
+
+After pulling new code, run the migration once (safe to repeat):
+```bash
+php database/migrate_features_2026.php
+```
+
+### USSD for parents (optional)
+
+1. At Africa’s Talking: **USSD → Create channel**, choose a service code (shared codes like `*384*123#` are quickest; a dedicated short code needs operator approval).
+2. Pick a long random key and set `'ussd' => ['enabled' => true, 'key' => '<your key>']` in `config/config.php`.
+3. Set the channel’s callback URL to `https://your-domain/index.php?r=api/ussd&key=<your key>`.
+4. Make sure each parent’s account has the phone number they will dial from.
+5. Test from your own phone: the first call asks for a child’s date of birth (DDMMYYYY) and creates a 4-digit PIN.
+
 ## 4. Scheduled jobs
 
 Run every 5 minutes (cron on Linux, Task Scheduler on Windows):
 ```bash
 php /path/to/credora/cron.php
 ```
-This sends queued SMS, WhatsApp and push messages, meeting and library reminders, low-stock alerts, and the **daily database backup** (kept for 14 days in `storage/backups/`).
+This sends queued SMS, WhatsApp and push messages, meeting and library reminders, **instalment reminders and late notices**, low-stock alerts, and the **daily database backup** (kept for 14 days in `storage/backups/`).
 
 Copy `storage/backups/` and `storage/uploads/` to another place (another server, Google Drive, an external disk) at least weekly. A backup on the same server does not survive a server failure.
 

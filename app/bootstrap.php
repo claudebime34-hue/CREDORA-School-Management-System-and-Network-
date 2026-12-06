@@ -58,7 +58,7 @@ if (config('env') === 'production') {
     error_reporting(E_ALL);
 }
 
-foreach (['db', 'helpers', 'i18n', 'audit', 'auth', 'rbac', 'notify', 'view', 'crud', 'upload', 'jwt', 'ai', 'payments', 'solver', 'plans', 'docs', 'demo', 'setup', 'theme', 'mobile', 'connect_ui', 'cv_render', 'alerts', 'totp', 'jobs', 'schoollife'] as $f) {
+foreach (['db', 'helpers', 'i18n', 'audit', 'auth', 'rbac', 'notify', 'view', 'crud', 'upload', 'jwt', 'ai', 'payments', 'solver', 'plans', 'docs', 'demo', 'setup', 'theme', 'mobile', 'connect_ui', 'cv_render', 'alerts', 'totp', 'jobs', 'schoollife', 'feeplans'] as $f) {
     require_once EDV_ROOT . '/app/core/' . $f . '.php';
 }
 

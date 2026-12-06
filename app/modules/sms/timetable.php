@@ -71,7 +71,7 @@ function tt_today_card(array $entries): string
         if ($state === 'now') $nextShown = true;
         $tag = ['now' => '<span class="badge text-bg-success">' . e(t('Now')) . '</span>', 'next' => '<span class="badge text-bg-primary">' . e(t('Next')) . '</span>', 'done' => '<i class="bi bi-check2 text-muted"></i>', '' => ''][$state];
         [$bg, $fg] = tt_tone($en, 'teacher');
-        $h .= '<div class="tt-row ' . $state . '" style="border-left-color:' . $fg . ';background:' . ($state === 'done' ? '#F6F7FA' : $bg) . '"><div class="tt-time-col"><b>' . e(substr($en['start_time'], 0, 5)) . '</b><span>' . e(substr($en['end_time'], 0, 5)) . '</span></div><div class="flex-grow-1"><b>' . e($en['cname']) . '</b> · ' . e($en['sname']) . '<div class="small text-muted">' . e($en['pname']) . ($en['rname'] ? ' · ' . e($en['rname']) : '') . '</div></div>' . $tag . '</div>';
+        $h .= '<div class="tt-row ' . $state . '" style="border-left-color:' . $fg . ';background:' . ($state === 'done' ? '#F6F7FA' : $bg) . '"><div class="tt-time-col"><b>' . e(substr($en['start_time'], 0, 5)) . '</b><span>' . e(substr($en['end_time'], 0, 5)) . '</span></div><div class="flex-grow-1"><b>' . e($en['cname']) . '</b> · ' . e($en['sname']) . (!empty($en['swapped']) ? ' <span class="badge text-bg-warning"><i class="bi bi-arrow-left-right"></i> ' . e(t('Swapped today')) . '</span>' : '') . '<div class="small text-muted">' . e($en['pname']) . ($en['rname'] ? ' · ' . e($en['rname']) : '') . '</div></div>' . $tag . '</div>';
     }
     return $h . '</div></div>';
 }
@@ -110,6 +110,66 @@ function tt_readiness(int $sid): array
         if ($n > $cap) $issues[] = ['step' => 3, 'msg' => t(':t has :n periods to teach but is only free for :c.', ['t' => $teachers[$tid]['name'], 'n' => $n, 'c' => $cap]), 'fix' => url('sms/staff', ['a' => 'view', 'id' => $tid]), 'label' => t('Share the load or free more time')];
     }
     return ['issues' => $issues, 'periods' => count($periods), 'days' => count($days), 'slots' => $slots, 'classes' => count($byClass), 'lessons' => array_sum($byClass), 'teachers' => count($byTeacher), 'subjects' => count($cs)];
+}
+
+/**
+ * Lessons a teacher could swap with on a date: same class, same day, another teacher, both teachers free
+ * at the other's period, nobody unavailable or on leave, and neither lesson already in another swap.
+ */
+function tt_swap_candidates(array $ea, string $date): array
+{
+    $sid = sid();
+    $d = (int) date('N', strtotime($date));
+    if ($date < date('Y-m-d') || $d !== (int)$ea['day'] || empty($ea['teacher_id'])) return [];
+    $vid = (int)$ea['version_id'];
+    $busy = fn(int $t, int $p) => (bool) val('SELECT 1 FROM timetable_entries WHERE version_id=? AND teacher_id=? AND day=? AND period_id=?', [$vid, $t, $d, $p]);
+    $unav = fn(int $t, int $p) => (bool) val('SELECT 1 FROM teacher_unavailability WHERE teacher_id=? AND day=? AND period_id=?', [$t, $d, $p]);
+    $leave = fn(int $t) => (bool) val("SELECT 1 FROM leave_requests WHERE user_id=? AND status='approved' AND ? BETWEEN start_date AND end_date", [$t, $date]);
+    $taken = [];
+    foreach (all("SELECT entry_a, entry_b FROM lesson_swaps WHERE school_id=? AND date=? AND status IN ('pending','accepted','approved')", [$sid, $date]) as $r) { $taken[(int)$r['entry_a']] = 1; $taken[(int)$r['entry_b']] = 1; }
+    if (isset($taken[(int)$ea['id']])) return [];
+    $me = (int)$ea['teacher_id'];
+    $out = [];
+    foreach (all('SELECT e.*, u.name tname, s.name sname, c.name cname, p.start_time FROM timetable_entries e JOIN users u ON u.id=e.teacher_id JOIN subjects s ON s.id=e.subject_id JOIN classes c ON c.id=e.class_id JOIN periods p ON p.id=e.period_id WHERE e.version_id=? AND e.class_id=? AND e.day=? AND e.teacher_id IS NOT NULL AND e.teacher_id<>? AND e.period_id<>? ORDER BY p.sort', [$vid, $ea['class_id'], $d, $me, $ea['period_id']]) as $eb) {
+        $them = (int)$eb['teacher_id'];
+        if (isset($taken[(int)$eb['id']]) || $busy($me, (int)$eb['period_id']) || $busy($them, (int)$ea['period_id']) || $unav($me, (int)$eb['period_id']) || $unav($them, (int)$ea['period_id']) || $leave($them)) continue;
+        $out[(int)$eb['id']] = $eb;
+    }
+    return $out;
+}
+
+/** Is a requested swap still possible? (date not past, lessons still in the published timetable, both teachers free) */
+function tt_swap_valid(array $sw): bool
+{
+    $pub = latest_published();
+    $ea = one('SELECT * FROM timetable_entries WHERE id=?', [$sw['entry_a']]);
+    $eb = one('SELECT * FROM timetable_entries WHERE id=?', [$sw['entry_b']]);
+    if (!$pub || !$ea || !$eb || $sw['date'] < date('Y-m-d') || (int)$ea['version_id'] !== (int)$pub['id'] || (int)$eb['version_id'] !== (int)$pub['id']) return false;
+    $d = (int) date('N', strtotime($sw['date']));
+    $busy = fn(int $t, int $p) => (bool) val('SELECT 1 FROM timetable_entries WHERE version_id=? AND teacher_id=? AND day=? AND period_id=?', [$pub['id'], $t, $d, $p]);
+    if ($busy((int)$ea['teacher_id'], (int)$eb['period_id']) || $busy((int)$eb['teacher_id'], (int)$ea['period_id'])) return false;
+    // Another approved swap the same day on either lesson
+    return !val("SELECT 1 FROM lesson_swaps WHERE id<>? AND school_id=? AND date=? AND status='approved' AND (entry_a IN (?,?) OR entry_b IN (?,?))", [$sw['id'], $sw['school_id'], $sw['date'], $ea['id'], $eb['id'], $ea['id'], $eb['id']]);
+}
+
+/** Apply approved swaps for one date to a teacher's lessons (each swapped lesson moves to the other period). */
+function tt_apply_swaps(array $entries, int $me, string $date): array
+{
+    $swaps = all("SELECT sw.*, pa.id pa_id, pa.name pa_name, pa.start_time pa_s, pa.end_time pa_e, pb.id pb_id, pb.name pb_name, pb.start_time pb_s, pb.end_time pb_e, ra.name ra, rb.name rb
+        FROM lesson_swaps sw JOIN timetable_entries ea ON ea.id=sw.entry_a JOIN timetable_entries eb ON eb.id=sw.entry_b JOIN periods pa ON pa.id=ea.period_id JOIN periods pb ON pb.id=eb.period_id
+        LEFT JOIN rooms ra ON ra.id=ea.room_id LEFT JOIN rooms rb ON rb.id=eb.room_id WHERE sw.date=? AND sw.status='approved' AND (sw.requester_id=? OR sw.target_id=?)", [$date, $me, $me]);
+    foreach ($swaps as $s) foreach ($entries as &$en) {
+        $mineA = (int)$en['id'] === (int)$s['entry_a'] && (int)$s['requester_id'] === $me;
+        $mineB = (int)$en['id'] === (int)$s['entry_b'] && (int)$s['target_id'] === $me;
+        if (!$mineA && !$mineB) continue;
+        $to = $mineA ? 'pb' : 'pa';
+        $en['period_id'] = $s[$to . '_id']; $en['pname'] = $s[$to . '_name']; $en['start_time'] = $s[$to . '_s']; $en['end_time'] = $s[$to . '_e'];
+        $en['rname'] = $s[$mineA ? 'rb' : 'ra'] ?: $en['rname'];
+        $en['swapped'] = true;
+    }
+    unset($en);
+    usort($entries, fn($x, $y) => [$x['day'], $x['start_time']] <=> [$y['day'], $y['start_time']]);
+    return $entries;
 }
 
 /** One clash, described for a person: who/what is double-booked, when, and which lessons. */
@@ -243,19 +303,22 @@ if ($a === 'mine') {
     require_sms(['teacher']);
     $v = latest_published();
     sms_layout_start(t('My timetable'), $v ? t('Published on :d', ['d' => fdate($v['published_at'])]) : '');
-    if (!$v) echo empty_state(t('No timetable has been published yet.'), 'calendar');
+    if (!$v) echo empty_state(t('No timetable has been published yet.'), 'calendar') . '<div class="text-center"><a class="btn btn-sm btn-outline-primary" href="' . e(url('sms/timetable', ['a' => 'availability'])) . '"><i class="bi bi-calendar-check"></i> ' . e(t('Tell the school when you can teach')) . '</a></div>';
     else {
         $entries = tt_entries((int)$v['id'], 'teacher', uid());
         $perDay = array_count_values(array_map(fn($en) => (int)$en['day'], $entries));
         $classes = array_unique(array_column($entries, 'cname')); sort($classes);
         arsort($perDay);
         $slots = count(tt_teaching_periods(sid())) * count(tt_days(sid()));
-        echo '<div class="row g-3"><div class="col-md-6">' . tt_today_card($entries) . '</div><div class="col-md-6">';
+        $waiting = (int) val("SELECT COUNT(*) FROM lesson_swaps WHERE target_id=? AND status='pending' AND date>=CURDATE()", [uid()]);
+        if ($waiting) echo '<div class="alert alert-info d-flex justify-content-between align-items-center gap-2"><span><i class="bi bi-arrow-left-right"></i> ' . e(t('A colleague asked to swap a lesson with you.')) . '</span><a class="btn btn-sm btn-primary" href="' . e(url('sms/timetable', ['a' => 'swaps'])) . '">' . e(t('Answer')) . '</a></div>';
+        echo '<div class="row g-3"><div class="col-md-6">' . tt_today_card(tt_apply_swaps($entries, uid(), date('Y-m-d'))) . '</div><div class="col-md-6">';
         echo '<div class="card shadow-sm mb-3"><div class="card-body"><h2 class="h6"><i class="bi bi-calendar-week"></i> ' . e(t('My week')) . '</h2>'
             . '<div class="tt-stats"><div><b>' . count($entries) . '</b><span>' . e(t('lessons a week')) . '</span></div><div><b>' . count($classes) . '</b><span>' . e(t('classes')) . '</span></div><div><b>' . max(0, $slots - count($entries)) . '</b><span>' . e(t('free periods')) . '</span></div></div>'
             . ($perDay ? '<div class="small text-muted mt-2">' . e(t('Busiest day: :d (:n lessons).', ['d' => day_name((int)array_key_first($perDay)), 'n' => reset($perDay)])) . '</div>' : '')
             . ($classes ? '<div class="small mt-1">' . e(t('Classes')) . ': ' . e(implode(', ', $classes)) . '</div>' : '')
-            . '<a class="btn btn-sm btn-outline-primary w-100 mt-3" target="_blank" href="' . e(url('sms/timetable', ['a' => 'pdf', 'mode' => 'teacher', 'key' => uid()])) . '"><i class="bi bi-printer"></i> ' . e(t('Print or download (PDF)')) . '</a></div></div>';
+            . '<a class="btn btn-sm btn-outline-primary w-100 mt-3" target="_blank" href="' . e(url('sms/timetable', ['a' => 'pdf', 'mode' => 'teacher', 'key' => uid()])) . '"><i class="bi bi-printer"></i> ' . e(t('Print or download (PDF)')) . '</a>'
+            . '<div class="d-flex gap-2 mt-2"><a class="btn btn-sm btn-light flex-fill" href="' . e(url('sms/timetable', ['a' => 'availability'])) . '"><i class="bi bi-calendar-check"></i> ' . e(t('My availability')) . '</a><a class="btn btn-sm btn-light flex-fill" href="' . e(url('sms/timetable', ['a' => 'swaps'])) . '"><i class="bi bi-arrow-left-right"></i> ' . e(t('Swap a lesson')) . '</a></div></div></div>';
         echo '</div><div class="col-12"><div class="card shadow-sm"><div class="card-body"><h2 class="h6">' . e(t('Whole week')) . '</h2>'
             . '<div class="d-none d-md-block">' . tt_grid((int)$v['id'], 'teacher', uid(), false) . '</div><div class="d-md-none">' . tt_daylist($entries, 'teacher') . '</div>'
             . tt_legend($entries, 'teacher') . '</div></div>'
@@ -267,6 +330,122 @@ if ($a === 'mine') {
         foreach ($subs as $s) echo '<div class="border-bottom py-1">' . e(fdate($s['date'])) . ' · ' . e($s['pname']) . ' · ' . e($s['cname']) . ' · ' . e($s['sname']) . '</div>';
         echo '</div></div>';
     }
+    sms_layout_end();
+    exit;
+}
+
+// ----------------------------------------------------------------- Teachers: own availability and lesson swaps
+if (role() === 'teacher' && in_array($a, ['availability', 'availability_save', 'swaps', 'swap_request', 'swap_answer', 'swap_cancel'], true)) {
+    $me = uid();
+    $selfOk = (int)(school()['availability_self'] ?? 1) === 1;
+    $periods = tt_teaching_periods($sid);
+    $days = tt_days($sid);
+    $pub = latest_published();
+    if (is_post()) {
+        csrf_check();
+        if ($a === 'availability_save') {
+            if (!$selfOk) abort(403);
+            $off = [];
+            $valid = array_map('intval', array_column($periods, 'id'));
+            foreach ($days as $d) foreach ($valid as $p) if (empty($_POST['on'][$d . '-' . $p])) $off[] = [$d, $p];
+            // Keep enough free slots for the periods this teacher must teach
+            $need = (int) val('SELECT COALESCE(SUM(cs.periods_per_week),0) FROM teacher_assignments ta JOIN class_subjects cs ON cs.class_id=ta.class_id AND cs.subject_id=ta.subject_id WHERE ta.teacher_id=? AND ta.school_id=? AND ta.start_date<=CURDATE() AND (ta.end_date IS NULL OR ta.end_date>=CURDATE())', [$me, $sid]);
+            $free = count($days) * count($valid) - count($off);
+            if ($free < $need) { flash('error', t('You teach :n periods a week, so you need at least :n available periods. You marked only :f.', ['n' => $need, 'f' => $free])); back(); }
+            tx(function () use ($me, $sid, $off) {
+                q('DELETE FROM teacher_unavailability WHERE teacher_id=? AND school_id=?', [$me, $sid]);
+                foreach ($off as [$d, $p]) insert('teacher_unavailability', ['school_id' => $sid, 'teacher_id' => $me, 'day' => $d, 'period_id' => $p]);
+            });
+            audit('timetable.availability_self', 'user', $me, 'success', ['unavailable' => count($off)]);
+            $admins = array_map('intval', array_column(all("SELECT u.id FROM users u JOIN user_roles r ON r.user_id=u.id AND r.role='admin' WHERE u.school_id=? AND u.status='active'", [$sid]), 'id'));
+            notify_many('sms', $admins, t('Availability updated'), t(':t changed their availability. It will be used the next time you create a timetable.', ['t' => sms_user()['name']]), url('sms/timetable'));
+            flash('success', t('Availability saved. The administration will use it for the next timetable.'));
+            redirect(url('sms/timetable', ['a' => 'availability']));
+        }
+        if ($a === 'swap_request') {
+            if (!$pub) abort(404);
+            $date = (string)post('date');
+            $ea = one('SELECT * FROM timetable_entries WHERE id=? AND version_id=? AND teacher_id=?', [int_in('entry_a'), $pub['id'], $me]);
+            $cands = $ea && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) ? tt_swap_candidates($ea, $date) : [];
+            $eb = $cands[int_in('entry_b')] ?? null;
+            if (!$eb) { flash('error', t('This swap is no longer possible. Please choose again.')); back(); }
+            $id = insert('lesson_swaps', ['school_id' => $sid, 'date' => $date, 'requester_id' => $me, 'entry_a' => $ea['id'], 'target_id' => $eb['teacher_id'], 'entry_b' => $eb['id'], 'note' => mb_substr((string)post('note'), 0, 500) ?: null]);
+            audit('timetable.swap_request', 'lesson_swap', $id);
+            notify('sms', (int)$eb['teacher_id'], t('Lesson swap request'), t(':t asks to swap lessons with you on :d (:c).', ['t' => sms_user()['name'], 'd' => fdate($date), 'c' => $eb['cname']]), url('sms/timetable', ['a' => 'swaps']));
+            flash('success', t('Request sent to :t.', ['t' => $eb['tname']]));
+            redirect(url('sms/timetable', ['a' => 'swaps']));
+        }
+        $sw = one('SELECT * FROM lesson_swaps WHERE id=? AND school_id=?', [int_in('id'), $sid]) ?: abort(404);
+        if ($a === 'swap_answer') {
+            if ((int)$sw['target_id'] !== $me || $sw['status'] !== 'pending') abort(403);
+            $ok = post('decision') === 'accept';
+            update('lesson_swaps', ['status' => $ok ? 'accepted' : 'declined', 'updated_at' => date('Y-m-d H:i:s')], 'id=?', [$sw['id']]);
+            notify('sms', (int)$sw['requester_id'], $ok ? t('Swap accepted') : t('Swap declined'), $ok ? t(':t accepted the swap on :d. It now waits for the administration’s approval.', ['t' => sms_user()['name'], 'd' => fdate($sw['date'])]) : t(':t cannot swap on :d.', ['t' => sms_user()['name'], 'd' => fdate($sw['date'])]), url('sms/timetable', ['a' => 'swaps']));
+            if ($ok) {
+                $admins = array_map('intval', array_column(all("SELECT u.id FROM users u JOIN user_roles r ON r.user_id=u.id AND r.role='admin' WHERE u.school_id=? AND u.status='active'", [$sid]), 'id'));
+                notify_many('sms', $admins, t('Lesson swap to approve'), fdate($sw['date']), url('sms/timetable', ['a' => 'swaps']));
+            }
+            flash('success', $ok ? t('Accepted. The administration will confirm.') : t('Declined.'));
+            redirect(url('sms/timetable', ['a' => 'swaps']));
+        }
+        if ($a === 'swap_cancel') {
+            if ((int)$sw['requester_id'] !== $me || !in_array($sw['status'], ['pending', 'accepted'], true)) abort(403);
+            update('lesson_swaps', ['status' => 'cancelled', 'updated_at' => date('Y-m-d H:i:s')], 'id=?', [$sw['id']]);
+            flash('success', t('Request withdrawn.'));
+            redirect(url('sms/timetable', ['a' => 'swaps']));
+        }
+        abort(404);
+    }
+    if ($a === 'availability') {
+        $off = [];
+        foreach (all('SELECT day, period_id FROM teacher_unavailability WHERE teacher_id=? AND school_id=?', [$me, $sid]) as $u) $off[$u['day'] . '-' . $u['period_id']] = true;
+        sms_layout_start(t('My availability'), t('Tell the school when you can teach. Used the next time the timetable is created.'));
+        echo '<div class="mb-2"><a class="small" href="' . e(url('sms/timetable', ['a' => 'mine'])) . '"><i class="bi bi-arrow-left"></i> ' . e(t('My timetable')) . '</a></div>';
+        if (!$selfOk) echo '<div class="alert alert-info">' . e(t('Your school manages availability for you. Please speak to the administration to change it.')) . '</div>';
+        echo '<form method="post" action="' . e(url('sms/timetable', ['a' => 'availability_save'])) . '" class="card shadow-sm"><div class="card-body">' . csrf_field()
+            . '<div class="small text-muted mb-2">' . e(t('Green = I can teach. Tap a box to switch it to grey (not available). Tap a day to switch the whole day.')) . '</div><div class="table-responsive"><table class="table table-sm text-center av-grid"><thead><tr><th></th>';
+        foreach ($days as $d) echo '<th><button type="button" class="btn btn-sm btn-link p-0 fw-semibold" data-av-day="' . $d . '"' . ($selfOk ? '' : ' disabled') . '>' . e(day_name($d)) . '</button></th>';
+        echo '</tr></thead><tbody>';
+        foreach ($periods as $p) {
+            echo '<tr><th class="small text-start">' . e($p['name']) . '<div class="text-muted fw-normal">' . e(substr($p['start_time'], 0, 5)) . '</div></th>';
+            foreach ($days as $d) { $k = $d . '-' . $p['id']; echo '<td><label class="av-cell"><input type="checkbox" name="on[' . $k . ']" value="1" data-day="' . $d . '"' . (isset($off[$k]) ? '' : ' checked') . ($selfOk ? '' : ' disabled') . '><span></span></label></td>'; }
+            echo '</tr>';
+        }
+        echo '</tbody></table></div>' . ($selfOk ? '<button class="btn btn-primary">' . e(t('Save my availability')) . '</button>' : '') . '</div></form>';
+        echo '<script>document.querySelectorAll("[data-av-day]").forEach(function(b){b.addEventListener("click",function(){var c=document.querySelectorAll("input[data-day=\'"+b.dataset.avDay+"\']"),all=[].every.call(c,function(i){return i.checked});c.forEach(function(i){i.checked=!all})})});</script>';
+        sms_layout_end();
+        exit;
+    }
+    // Swaps page
+    sms_layout_start(t('Lesson swaps'), t('Exchange a lesson with a colleague who teaches the same class on the same day.'));
+    echo '<div class="mb-2"><a class="small" href="' . e(url('sms/timetable', ['a' => 'mine'])) . '"><i class="bi bi-arrow-left"></i> ' . e(t('My timetable')) . '</a></div>';
+    if (!$pub) { echo empty_state(t('No timetable has been published yet.'), 'calendar'); sms_layout_end(); exit; }
+    echo '<div class="row g-3"><div class="col-lg-6"><div class="card shadow-sm"><div class="card-body"><h2 class="h6">' . e(t('Ask for a swap')) . '</h2>';
+    $dates = [];
+    for ($i = 0, $dt = strtotime('today'); count($dates) < 10 && $i < 21; $i++, $dt = strtotime('+1 day', $dt)) if (in_array((int)date('N', $dt), $days, true)) $dates[date('Y-m-d', $dt)] = day_name((int)date('N', $dt)) . ' ' . date('d/m', $dt);
+    $date = isset($dates[get('date')]) ? get('date') : array_key_first($dates);
+    echo '<form action="index.php" class="row g-2 mb-3"><input type="hidden" name="r" value="sms/timetable"><input type="hidden" name="a" value="swaps"><div class="col-8"><select class="form-select form-select-sm" name="date" onchange="this.form.submit()">' . sel($dates, $date, false) . '</select></div></form>';
+    $mine = all('SELECT e.*, c.name cname, s.name sname, p.name pname, p.start_time FROM timetable_entries e JOIN classes c ON c.id=e.class_id JOIN subjects s ON s.id=e.subject_id JOIN periods p ON p.id=e.period_id WHERE e.version_id=? AND e.teacher_id=? AND e.day=? ORDER BY p.sort', [$pub['id'], $me, (int)date('N', strtotime($date))]);
+    if (!$mine) echo '<div class="small text-muted">' . e(t('You have no lessons that day.')) . '</div>';
+    foreach ($mine as $l) {
+        $cands = tt_swap_candidates($l, $date);
+        echo '<div class="border rounded-3 p-2 mb-2"><div><b>' . e(substr($l['start_time'], 0, 5)) . ' · ' . e($l['cname']) . '</b> · ' . e($l['sname']) . '</div>';
+        if (!$cands) echo '<div class="small text-muted">' . e(t('No colleague of this class is free to swap.')) . '</div>';
+        foreach ($cands as $c) echo '<form method="post" action="' . e(url('sms/timetable', ['a' => 'swap_request'])) . '" class="d-flex flex-wrap gap-2 align-items-center small border-top pt-2 mt-2">' . csrf_field() . '<input type="hidden" name="date" value="' . e($date) . '"><input type="hidden" name="entry_a" value="' . (int)$l['id'] . '"><input type="hidden" name="entry_b" value="' . (int)$c['id'] . '"><span class="flex-grow-1"><i class="bi bi-arrow-left-right"></i> ' . e(t('with :t (:s at :h)', ['t' => $c['tname'], 's' => $c['sname'], 'h' => substr($c['start_time'], 0, 5)])) . '</span><input class="form-control form-control-sm" style="max-width:180px" name="note" maxlength="500" placeholder="' . e(t('Message (optional)')) . '"><button class="btn btn-sm btn-outline-primary">' . e(t('Ask')) . '</button></form>';
+        echo '</div>';
+    }
+    echo '</div></div></div><div class="col-lg-6"><div class="card shadow-sm"><div class="card-body"><h2 class="h6">' . e(t('My requests')) . '</h2>';
+    $list = all('SELECT sw.*, ua.name aname, ub.name bname, ca.name cname, pa.start_time ta, pb.start_time tb, sa.name sa, sb.name sb FROM lesson_swaps sw JOIN users ua ON ua.id=sw.requester_id JOIN users ub ON ub.id=sw.target_id JOIN timetable_entries ea ON ea.id=sw.entry_a JOIN timetable_entries eb ON eb.id=sw.entry_b JOIN classes ca ON ca.id=ea.class_id JOIN periods pa ON pa.id=ea.period_id JOIN periods pb ON pb.id=eb.period_id JOIN subjects sa ON sa.id=ea.subject_id JOIN subjects sb ON sb.id=eb.subject_id WHERE sw.school_id=? AND (sw.requester_id=? OR sw.target_id=?) AND sw.date >= CURDATE() - INTERVAL 7 DAY ORDER BY sw.date DESC, sw.id DESC LIMIT 30', [$sid, $me, $me]);
+    foreach ($list as $s) {
+        $incoming = (int)$s['target_id'] === $me;
+        echo '<div class="border-bottom py-2 small"><div class="d-flex justify-content-between gap-2"><b>' . e(fdate($s['date'])) . ' · ' . e($s['cname']) . '</b>' . badge($s['status']) . '</div>'
+            . '<div>' . e(t(':a (:sa, :ta) ⇄ :b (:sb, :tb)', ['a' => $s['aname'], 'sa' => $s['sa'], 'ta' => substr($s['ta'], 0, 5), 'b' => $s['bname'], 'sb' => $s['sb'], 'tb' => substr($s['tb'], 0, 5)])) . '</div>' . ($s['note'] ? '<div class="text-muted">“' . e($s['note']) . '”</div>' : '');
+        if ($incoming && $s['status'] === 'pending') echo '<div class="d-flex gap-2 mt-1">' . post_button(url('sms/timetable', ['a' => 'swap_answer']), e(t('Accept')), 'btn-sm btn-success', '', ['id' => $s['id'], 'decision' => 'accept']) . post_button(url('sms/timetable', ['a' => 'swap_answer']), e(t('Decline')), 'btn-sm btn-outline-secondary', '', ['id' => $s['id'], 'decision' => 'decline']) . '</div>';
+        if (!$incoming && in_array($s['status'], ['pending', 'accepted'], true)) echo '<div class="mt-1">' . post_button(url('sms/timetable', ['a' => 'swap_cancel']), e(t('Withdraw')), 'btn-sm btn-link text-danger p-0', t('Withdraw this request?'), ['id' => $s['id']]) . '</div>';
+        echo '</div>';
+    }
+    if (!$list) echo '<div class="small text-muted">' . e(t('No swap requests yet.')) . '</div>';
+    echo '</div></div></div></div>';
     sms_layout_end();
     exit;
 }
@@ -450,6 +629,24 @@ if (is_post()) {
         audit('timetable.duplicate', 'timetable_version', $nid, 'success', ['from' => $v['id']]);
         redirect(url('sms/timetable', ['a' => 'version', 'id' => $nid]));
     }
+    if ($a === 'availability_self') {
+        update('schools', ['availability_self' => post('on') ? 1 : 0], 'id=?', [$sid]);
+        audit('timetable.availability_self_setting', 'school', $sid, 'success', ['on' => (bool)post('on')]);
+        flash('success', t('Saved.'));
+        redirect(url('sms/timetable') . '#tt-step3');
+    }
+    if ($a === 'swap_decide') {
+        $sw = one('SELECT * FROM lesson_swaps WHERE id=? AND school_id=?', [int_in('id'), $sid]) ?: abort(404);
+        if ($sw['status'] !== 'accepted') { flash('error', t('This swap is not waiting for approval.')); back(); }
+        $ok = post('decision') === 'approve';
+        // Re-check at approval time: the timetable or other swaps may have changed since the request
+        if ($ok && !tt_swap_valid($sw)) { update('lesson_swaps', ['status' => 'rejected', 'decided_by' => uid(), 'updated_at' => date('Y-m-d H:i:s')], 'id=?', [$sw['id']]); flash('error', t('This swap is no longer possible (the timetable changed, or a teacher is now busy). It was rejected.')); redirect(url('sms/timetable', ['a' => 'swaps'])); }
+        update('lesson_swaps', ['status' => $ok ? 'approved' : 'rejected', 'decided_by' => uid(), 'updated_at' => date('Y-m-d H:i:s')], 'id=?', [$sw['id']]);
+        foreach ([(int)$sw['requester_id'], (int)$sw['target_id']] as $u) notify('sms', $u, $ok ? t('Lesson swap approved') : t('Lesson swap not approved'), fdate($sw['date']), url('sms/timetable', ['a' => 'mine']));
+        audit('timetable.swap_' . ($ok ? 'approved' : 'rejected'), 'lesson_swap', $sw['id']);
+        flash('success', $ok ? t('Swap approved. Both teachers have been told.') : t('Swap rejected. Both teachers have been told.'));
+        redirect(url('sms/timetable', ['a' => 'swaps']));
+    }
     if ($a === 'substitute') {
         $en = tfind('timetable_entries', int_in('entry'));
         $sub = tfind('users', int_in('substitute'));
@@ -548,6 +745,22 @@ if ($a === 'version') {
     exit;
 }
 
+if ($a === 'swaps') {
+    sms_layout_start(t('Lesson swaps'), t('Teachers agree a swap between themselves; you give the final approval.'));
+    echo '<div class="mb-2"><a class="small" href="' . e(url('sms/timetable')) . '"><i class="bi bi-arrow-left"></i> ' . e(t('Timetable builder')) . '</a></div>';
+    $list = all('SELECT sw.*, ua.name aname, ub.name bname, ca.name cname, pa.name pa, pb.name pb, sa.name sa, sb.name sb FROM lesson_swaps sw JOIN users ua ON ua.id=sw.requester_id JOIN users ub ON ub.id=sw.target_id JOIN timetable_entries ea ON ea.id=sw.entry_a JOIN timetable_entries eb ON eb.id=sw.entry_b JOIN classes ca ON ca.id=ea.class_id JOIN periods pa ON pa.id=ea.period_id JOIN periods pb ON pb.id=eb.period_id JOIN subjects sa ON sa.id=ea.subject_id JOIN subjects sb ON sb.id=eb.subject_id WHERE sw.school_id=? AND sw.date >= CURDATE() - INTERVAL 14 DAY ORDER BY sw.status=\'accepted\' DESC, sw.date DESC LIMIT 100', [$sid]);
+    echo '<div class="card shadow-sm"><div class="list-group list-group-flush">';
+    foreach ($list as $s) {
+        echo '<div class="list-group-item"><div class="d-flex flex-wrap justify-content-between gap-2"><div><b>' . e(fdate($s['date'])) . ' · ' . e($s['cname']) . '</b> ' . badge($s['status']) . '<div class="small">' . e(t(':a gives :sa (:pa) and takes :sb (:pb) from :b.', ['a' => $s['aname'], 'sa' => $s['sa'], 'pa' => $s['pa'], 'sb' => $s['sb'], 'pb' => $s['pb'], 'b' => $s['bname']])) . '</div>' . ($s['note'] ? '<div class="small text-muted">“' . e($s['note']) . '”</div>' : '') . '</div>';
+        if ($s['status'] === 'accepted') echo '<div class="d-flex gap-2 align-items-start">' . post_button(url('sms/timetable', ['a' => 'swap_decide']), '<i class="bi bi-check2"></i> ' . e(t('Approve')), 'btn-sm btn-success', '', ['id' => $s['id'], 'decision' => 'approve']) . post_button(url('sms/timetable', ['a' => 'swap_decide']), e(t('Reject')), 'btn-sm btn-outline-danger', t('Reject this swap?'), ['id' => $s['id'], 'decision' => 'reject']) . '</div>';
+        echo '</div></div>';
+    }
+    if (!$list) echo '<div class="list-group-item">' . empty_state(t('No swap requests.'), 'arrow-left-right') . '</div>';
+    echo '</div></div>';
+    sms_layout_end();
+    exit;
+}
+
 if ($a === 'substitutes') {
     $v = latest_published();
     $date = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)get('date')) ? get('date') : date('Y-m-d');
@@ -617,6 +830,9 @@ echo $step(2, t('Subjects and teachers'), t('CREDORA reads what each class studi
 
 // Step 3 · teachers' wishes
 $b = $issueList($issuesOf(3));
+$selfOn = (int)(school()['availability_self'] ?? 1) === 1;
+$nSelf = (int) val('SELECT COUNT(DISTINCT teacher_id) FROM teacher_unavailability WHERE school_id=?', [$sid]);
+$b .= '<form method="post" action="' . e(url('sms/timetable', ['a' => 'availability_self'])) . '" class="tt-rule-form mb-3">' . csrf_field() . '<div class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" role="switch" name="on" value="1" id="avself"' . ($selfOn ? ' checked' : '') . ' onchange="this.form.submit()"><label class="form-check-label small" for="avself">' . e(t('Teachers mark their own availability in the app')) . '</label></div><span class="small text-muted ms-auto">' . e(t(':n teacher(s) have times marked unavailable', ['n' => $nSelf])) . '</span></form>';
 foreach ($constraints as $c) $b .= '<div class="tt-rule"><span class="badge ' . ($c['hard'] ? 'text-bg-danger' : 'text-bg-secondary') . '">' . e($c['hard'] ? t('Must') : t('If possible')) . '</span><span class="flex-grow-1">' . e($c['note'] ?: $c['kind']) . '</span>' . post_button(url('sms/timetable', ['a' => 'constraint_del']), '<i class="bi bi-trash"></i>', 'btn-sm btn-link text-danger', t('Remove this rule?'), ['id' => $c['id']]) . '</div>';
 if (!$constraints) $b .= '<div class="small text-muted mb-2">' . e(t('No special wishes yet. CREDORA always makes sure nobody is in two places at once.')) . '</div>';
 $form = fn(string $kind, string $fields) => '<form method="post" action="' . e(url('sms/timetable', ['a' => 'constraint_add'])) . '" class="tt-rule-form">' . csrf_field() . '<input type="hidden" name="kind" value="' . $kind . '">' . $fields . '<button class="btn btn-sm btn-outline-primary">' . e(t('Add')) . '</button></form>';
@@ -657,6 +873,8 @@ echo $step(4, t('Create the timetable'), t('Takes a few seconds. You get a draft
           <a class="btn btn-sm btn-outline-primary" target="_blank" href="<?= e(url('sms/timetable', ['a' => 'pdf', 'mode' => 'teacher', 'all' => 1])) ?>"><i class="bi bi-person-video3"></i> <?= e(t('Print every teacher’s timetable')) ?></a>
           <a class="btn btn-sm btn-outline-primary" target="_blank" href="<?= e(url('sms/timetable', ['a' => 'pdf', 'mode' => 'room', 'all' => 1])) ?>"><i class="bi bi-door-open"></i> <?= e(t('Print room timetables')) ?></a>
           <a class="btn btn-sm btn-light" href="<?= e(url('sms/timetable', ['a' => 'substitutes'])) ?>"><i class="bi bi-person-check"></i> <?= e(t('A teacher is absent: find a substitute')) ?></a>
+          <?php $toApprove = (int) val("SELECT COUNT(*) FROM lesson_swaps WHERE school_id=? AND status='accepted' AND date>=CURDATE()", [$sid]); ?>
+          <a class="btn btn-sm <?= $toApprove ? 'btn-warning' : 'btn-light' ?>" href="<?= e(url('sms/timetable', ['a' => 'swaps'])) ?>"><i class="bi bi-arrow-left-right"></i> <?= e(t('Lesson swaps')) ?><?= $toApprove ? ' · ' . e(t(':n to approve', ['n' => $toApprove])) : '' ?></a>
         </div>
       <?php else: ?><div class="small text-muted"><?= e(t('Nothing published yet. Teachers and parents will see the timetable once you publish one.')) ?></div><?php endif; ?>
     </div></div>

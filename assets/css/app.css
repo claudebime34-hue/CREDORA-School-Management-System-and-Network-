@@ -80,6 +80,13 @@ a:focus-visible, button:focus-visible, .form-control:focus, .form-select:focus {
 .tt-version { padding: 10px 0; border-bottom: 1px solid #EEF0F5; }
 .tt-version:last-child { border-bottom: 0; }
 .min-w-0 { min-width: 0; }
+/* teacher availability grid: green = available, grey = not available */
+.av-grid td { padding: 3px !important; }
+.av-cell { display: block; cursor: pointer; margin: 0; }
+.av-cell input { position: absolute; opacity: 0; pointer-events: none; }
+.av-cell span { display: block; height: 34px; border-radius: 8px; background: #E5E7EB; transition: background .15s; }
+.av-cell input:checked + span { background: #86EFAC; }
+.av-cell input:focus-visible + span { outline: 2px solid var(--edv-indigo); outline-offset: 2px; }
 @media (max-width: 575.98px) { .tt-issue { flex-wrap: wrap; } .tt-issue .btn { margin-left: auto; } }
 
 /* Attendance quick marking */

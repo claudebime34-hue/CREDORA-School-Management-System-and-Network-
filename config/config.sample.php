@@ -38,6 +38,10 @@ return [
     'trust_proxy'    => false,
     'backup' => ['enabled' => false, 'mysqldump' => 'mysqldump', 'keep_days' => 14],
 
+    // USSD for parents without smartphones (Africa's Talking). Callback URL to register with the provider:
+    //   BASE_URL/index.php?r=api/ussd&key=<key>
+    'ussd' => ['enabled' => false, 'key' => ''],
+
     // SMS to parents. driver: 'log' (test: storage/logs/sms.log) | 'httpsms' (your Android phone + SIM) | 'twilio' | 'africastalking'
     'sms' => [
         'driver' => 'log', 'sender' => 'CREDORA', 'country_code' => '237',

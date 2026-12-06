@@ -63,7 +63,7 @@ function risk_scan(?array $classIds = null, bool $withFees = true): array
         if ($c >= 8) { $score += 3; $why[] = t('Conduct :p pts', ['p' => $c]); }
         elseif ($c >= 4) { $score += 2; $why[] = t('Conduct :p pts', ['p' => $c]); }
         $f = (float)($fees[$id] ?? 0);
-        if ($f > 0) { $score += 1; $why[] = t('Fees overdue'); }
+        if ($f > 0 && !feeplan_on_track($id)) { $score += 1; $why[] = t('Fees overdue'); } // a family keeping to its payment plan is not flagged
         if ($score === 0) continue;
         $out[] = $st + ['score' => $score, 'level' => $score >= 5 ? 'high' : ($score >= 3 ? 'medium' : 'low'), 'reasons' => $why, 'attendance' => $rate, 'avg' => $cur, 'prev' => $prev, 'conduct' => $c, 'fees' => $f];
     }

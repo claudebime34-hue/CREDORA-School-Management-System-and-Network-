@@ -162,10 +162,40 @@ if ($a === 'fees' || $a === 'payments') {
     $bal = student_balance((int)$st['id']);
     echo '<div class="row g-3 mb-3">' . stat_tile(t('Balance due'), money($bal), 'wallet2', $bal > 0 ? 'danger' : 'success') . stat_tile(t('Paid to date'), money((int)val("SELECT COALESCE(SUM(amount),0) FROM payments WHERE student_id=? AND status IN ('verified','reversed')", [$st['id']])), 'cash-coin', 'success') . '</div>';
     if ($a === 'fees') {
+        // Payment plan (moratorium): current plan, or a way to ask for one
+        $plan = feeplan_open((int)$st['id']) ?: one("SELECT * FROM fee_plans WHERE student_id=? AND status IN ('completed','defaulted','declined') AND COALESCE(decided_at, created_at) > NOW() - INTERVAL 30 DAY ORDER BY id DESC LIMIT 1", [$st['id']]);
+        $nextDue = null;
+        if ($plan) {
+            $g = feeplan_progress($plan);
+            $nextDue = $plan['status'] === 'active' ? $g['next'] : null;
+            echo '<div class="card shadow-sm mb-3 border-' . ($plan['status'] === 'active' ? ($g['late'] ? 'danger' : 'success') : 'secondary') . '"><div class="card-body"><div class="d-flex flex-wrap justify-content-between gap-2 mb-2"><h2 class="h6 mb-0"><i class="bi bi-calendar2-range"></i> ' . e(t('Payment plan')) . ' ' . e($plan['plan_no']) . '</h2>' . badge($plan['status']) . '</div>';
+            if ($plan['status'] === 'requested') echo '<div class="small">' . e(t('Your request was sent on :d. The bursary will reply soon; you will get a notification.', ['d' => fdate($plan['created_at'])])) . '</div>';
+            elseif ($plan['status'] === 'declined') echo '<div class="small">' . e(t('Your request was not approved:')) . ' ' . e($plan['decision_note']) . '</div>';
+            else {
+                echo '<div class="progress mb-2" style="height:8px"><div class="progress-bar bg-success" style="width:' . $g['pct'] . '%"></div></div><div class="small mb-2">' . e(t(':p of :t paid', ['p' => money($g['paid']), 't' => money($plan['total'])])) . ($nextDue ? ' · <b>' . e(t('Next: :a by :d', ['a' => money($nextDue['remaining']), 'd' => fdate($nextDue['due_date'])])) . '</b>' : '') . '</div>';
+                if ($plan['status'] === 'defaulted') echo '<div class="alert alert-danger small py-2">' . e(t('This payment plan has ended because an instalment was not paid in time. The remaining balance is now due; please contact the bursary.')) . '</div>';
+                elseif ($g['late']) echo '<div class="alert alert-danger small py-2">' . e(t('An instalment is late. Please pay it quickly: after :n days the moratorium ends.', ['n' => FEEPLAN_GRACE_DAYS])) . '</div>';
+                echo '<div class="d-flex flex-wrap gap-2 small mb-2">';
+                foreach ($g['rows'] as $r) echo '<span class="chip">' . (int)$r['seq'] . '. ' . e(fdate($r['due_date'])) . ' · ' . money($r['amount']) . ' ' . ($r['state'] === 'paid' ? '<i class="bi bi-check-circle-fill text-success"></i>' : ($r['state'] === 'late' ? '<i class="bi bi-exclamation-circle-fill text-danger"></i>' : '')) . '</span>';
+                echo '</div><a class="btn btn-sm btn-outline-primary" target="_blank" href="' . e(url('sms/plans', ['a' => 'doc', 'id' => $plan['id']])) . '"><i class="bi bi-file-earmark-text"></i> ' . e(t('Moratorium (PDF)')) . '</a>';
+            }
+            echo '</div></div>';
+        }
+        if ($bal > 0 && (!$plan || !in_array($plan['status'], ['requested', 'active'], true))) {
+            $maxN = (int) val('SELECT MAX(installments) FROM fee_structures WHERE school_id=? AND (class_id=? OR class_id IS NULL)', [$sid, $st['class_id']]);
+            $maxN = $maxN >= 2 ? min(6, $maxN) : 4;
+            echo '<details class="card shadow-sm mb-3"><summary class="card-body py-3"><b><i class="bi bi-calendar2-range"></i> ' . e(t('Can’t pay everything at once? Ask for a payment plan')) . '</b><div class="small text-muted">' . e(t('Spread the balance over several instalments. Once the bursary approves, you receive a moratorium to sign.')) . '</div></summary>'
+                . '<form method="post" action="' . e(url('sms/plans', ['a' => 'request'])) . '" class="card-body pt-0 row g-2">' . csrf_field() . '<input type="hidden" name="student" value="' . (int)$st['id'] . '">'
+                . '<div class="col-6 col-md-3"><label class="form-label small">' . e(t('Instalments')) . '</label><select class="form-select form-select-sm" name="n">' . implode('', array_map(fn($n) => '<option' . ($n === min(3, $maxN) ? ' selected' : '') . '>' . $n . '</option>', range(2, $maxN))) . '</select></div>'
+                . '<div class="col-6 col-md-3"><label class="form-label small">' . e(t('Every')) . '</label><select class="form-select form-select-sm" name="every"><option value="month">' . e(t('month')) . '</option><option value="fortnight">' . e(t('2 weeks')) . '</option></select></div>'
+                . '<div class="col-md-3"><label class="form-label small">' . e(t('First payment')) . '</label><input class="form-control form-control-sm" type="date" name="first" min="' . date('Y-m-d') . '" value="' . date('Y-m-d', strtotime('+7 days')) . '" required></div>'
+                . '<div class="col-12"><label class="form-label small">' . e(t('Why do you need a plan?')) . '</label><textarea class="form-control form-control-sm" name="reason" rows="2" required minlength="5" maxlength="1000"></textarea></div>'
+                . '<div class="col-12"><button class="btn btn-sm btn-primary">' . e(t('Send the request')) . '</button></div></form></details>';
+        }
         foreach ($invs as $i) {
             $b = (int)$i['total'] - (int)$i['paid'];
             echo '<div class="card shadow-sm mb-2"><div class="card-body"><div class="d-flex flex-wrap justify-content-between gap-2"><div><strong>' . e($i['invoice_no']) . '</strong> · ' . e($i['tname']) . ' ' . badge($i['status']) . '<div class="small text-muted">' . e(t('Total')) . ' ' . money($i['total']) . ' · ' . e(t('Paid')) . ' ' . money($i['paid']) . ' · ' . e(t('Due')) . ' ' . e(fdate($i['due_date'])) . '</div></div><a class="btn btn-sm btn-light" href="' . e(url('sms/finance', ['a' => 'invoice', 'id' => $i['id']])) . '">' . e(t('Details')) . '</a></div>';
-            if ($b > 0 && school_has('mobile_money')) echo '<form method="post" action="' . e(url('sms/parent', ['a' => 'pay'])) . '" class="row g-2 mt-2">' . csrf_field() . '<input type="hidden" name="invoice" value="' . (int)$i['id'] . '"><div class="col-md-4"><input class="form-control form-control-sm" name="phone" placeholder="' . e(t('MoMo / Orange Money number')) . '" required pattern="^(\+?237)?6\d{8}$" value="' . e(sms_user()['phone']) . '"></div><div class="col-md-3"><input class="form-control form-control-sm" type="number" name="amount" value="' . $b . '" max="' . $b . '" min="100"></div><div class="col-md-3"><button class="btn btn-sm btn-primary w-100"><i class="bi bi-phone"></i> ' . e(t('Pay with Mobile Money')) . '</button></div></form>';
+            if ($b > 0 && school_has('mobile_money')) echo '<form method="post" action="' . e(url('sms/parent', ['a' => 'pay'])) . '" class="row g-2 mt-2">' . csrf_field() . '<input type="hidden" name="invoice" value="' . (int)$i['id'] . '"><div class="col-md-4"><input class="form-control form-control-sm" name="phone" placeholder="' . e(t('MoMo / Orange Money number')) . '" required pattern="^(\+?237)?6\d{8}$" value="' . e(sms_user()['phone']) . '"></div><div class="col-md-3"><input class="form-control form-control-sm" type="number" name="amount" value="' . ($nextDue ? min($b, (int)$nextDue['remaining']) : $b) . '" max="' . $b . '" min="100"></div><div class="col-md-3"><button class="btn btn-sm btn-primary w-100"><i class="bi bi-phone"></i> ' . e(t('Pay with Mobile Money')) . '</button></div></form>';
             echo '</div></div>';
         }
         if (!$invs) echo empty_state(t('No invoices.'));

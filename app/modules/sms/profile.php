@@ -41,6 +41,11 @@ if (is_post()) {
             flash('success', t('Two-step sign-in is off.'));
         }
         redirect(url('sms/profile') . '#tfa');
+    } elseif ($form === 'ussd_reset') {
+        update('users', ['ussd_pin' => null, 'ussd_fails' => 0, 'ussd_locked_until' => null], 'id=?', [$u['id']]);
+        audit('ussd.pin_reset', 'user', $u['id']);
+        flash('success', t('Phone PIN removed. Dial the school code again to create a new one.'));
+        redirect(url('sms/profile') . '#ussd');
     } else {
         update('users', ['phone' => mb_substr((string)post('phone'), 0, 40), 'language' => post('language') === 'fr' ? 'fr' : 'en'], 'id=?', [$u['id']]);
         q('INSERT INTO notification_preferences (user_kind, user_id, email, sms, whatsapp, push) VALUES ("sms",?,?,?,?,?) ON DUPLICATE KEY UPDATE email=VALUES(email), sms=VALUES(sms), whatsapp=VALUES(whatsapp), push=VALUES(push)', [$u['id'], post('n_email') ? 1 : 0, post('n_text') === 'sms' ? 1 : 0, post('n_text') === 'whatsapp' ? 1 : 0, post('n_push') ? 1 : 0]);
@@ -108,6 +113,19 @@ sms_layout_start(t('My account'));
       <?php else: ?>
         <p class="small"><?= e(t('Add a second step to your sign-in: a 6-digit code from an app on your phone.')) ?><?= totp_required_sms((int)$u['id']) ? ' <strong>' . e(t('Required by your school for your role.')) . '</strong>' : '' ?></p>
         <?= totp_enrol_html(url('sms/profile'), (string)$_SESSION['tfa_setup'], $u['email']) ?>
+      <?php endif; ?>
+    </div></div>
+    <?php endif; ?>
+
+    <?php if (role() === 'parent' && config('ussd.enabled')): ?>
+    <div class="card shadow-sm mb-3" id="ussd"><div class="card-body">
+      <h2 class="h6"><i class="bi bi-telephone"></i> <?= e(t('Phone access (USSD)')) ?></h2>
+      <p class="small mb-2"><?= e(t('Check fees, results and attendance from any phone, even without internet, by dialling the school’s USSD code from the number saved in your account.')) ?></p>
+      <?php if ($u['ussd_pin']): ?>
+        <div class="small mb-2 text-success"><i class="bi bi-check-circle"></i> <?= e(t('Your phone PIN is set.')) ?></div>
+        <form method="post"><?= csrf_field() ?><input type="hidden" name="form" value="ussd_reset"><button class="btn btn-sm btn-outline-secondary" onclick="return confirm('<?= e(t('Remove your phone PIN? You will create a new one on your next call.')) ?>')"><?= e(t('Forgot your PIN? Reset it')) ?></button></form>
+      <?php else: ?>
+        <div class="small text-muted"><?= e(t('On your first call you create a 4-digit PIN, using one of your children’s dates of birth to confirm it is you.')) ?></div>
       <?php endif; ?>
     </div></div>
     <?php endif; ?>

@@ -70,14 +70,14 @@ function sms_nav(): array
         case 'owner':
             return [
                 $N('Executive Dashboard', 'sms/dashboard', 'speedometer2'), $N('Enrollment', 'sms/students', 'people'), $N('Academic Performance', 'sms/results', 'award', ['a' => 'analytics']),
-                $N('Staff Overview', 'sms/staff', 'person-badge'), $N('Finance Summary', 'sms/finance', 'cash-coin'), $N('Budgets', 'sms/finance', 'pie-chart', ['a' => 'budgets']),
+                $N('Staff Overview', 'sms/staff', 'person-badge'), $N('Finance Summary', 'sms/finance', 'cash-coin'), $N('Payment plans', 'sms/plans', 'calendar2-range'), $N('Budgets', 'sms/finance', 'pie-chart', ['a' => 'budgets']),
                 $N('Reports', 'sms/reports', 'bar-chart'), $N('Documents', 'sms/documents', 'folder2-open'), $N('Audit', 'sms/audit', 'shield-check'), $N('Governance', 'sms/dashboard', 'bank', ['a' => 'governance']),
                 $N('Communications', 'sms/comms', 'megaphone'), $N('Early warning', 'sms/risk', 'activity'), $N('Conduct', 'sms/conduct', 'flag'), $N('School operations', 'sms/operations', 'building-gear'),
             ];
         case 'finance':
             return [
                 $N('Finance Dashboard', 'sms/dashboard', 'speedometer2'), $N('Fee Setup', 'sms/finance', 'sliders', ['a' => 'fees']), $N('Invoices', 'sms/finance', 'receipt', ['a' => 'invoices']),
-                $N('Payments', 'sms/finance', 'credit-card', ['a' => 'payments']), $N('Receipts', 'sms/finance', 'file-earmark-check', ['a' => 'receipts']), $N('Refunds', 'sms/finance', 'arrow-counterclockwise', ['a' => 'refunds']),
+                $N('Payments', 'sms/finance', 'credit-card', ['a' => 'payments']), $N('Payment plans', 'sms/plans', 'calendar2-range'), $N('Receipts', 'sms/finance', 'file-earmark-check', ['a' => 'receipts']), $N('Refunds', 'sms/finance', 'arrow-counterclockwise', ['a' => 'refunds']),
                 $N('Expenses', 'sms/finance', 'wallet2', ['a' => 'expenses']), $N('Suppliers', 'sms/finance', 'truck', ['a' => 'suppliers']), $N('Reconciliation', 'sms/finance', 'check2-all', ['a' => 'reconcile']),
                 $N('Payroll', 'sms/payroll', 'people-fill'), $N('Reports', 'sms/reports', 'bar-chart'), $N('Documents', 'sms/documents', 'folder2-open'), $N('Communications', 'sms/comms', 'megaphone'),
                 $N('School operations', 'sms/operations', 'building-gear'),
