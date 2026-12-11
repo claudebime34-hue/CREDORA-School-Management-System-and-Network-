@@ -1,5 +1,36 @@
 // CREDORA front-end helpers (progressive enhancement only — all rules are enforced on the server)
 (function () {
+  // Show/hide password: an eye button on every password field, so people can check what they typed
+  var fr = (document.documentElement.lang || '').indexOf('fr') === 0;
+  var lbl = { show: fr ? 'Afficher le mot de passe' : 'Show password', hide: fr ? 'Masquer le mot de passe' : 'Hide password' };
+  document.querySelectorAll('input[type=password]').forEach(function (inp) {
+    var next = inp.nextElementSibling;
+    if (next && next.hasAttribute('data-toggle-pass')) return;   // this field already has its own eye
+    var wrap = document.createElement('span');
+    wrap.className = 'pw-field';
+    // the wrapper takes over the field's outer spacing so the layout does not move
+    (inp.className.match(/\b(m[tbsexy]?-\d|w-\w+)\b/g) || []).forEach(function (c) { wrap.classList.add(c); inp.classList.remove(c); });
+    inp.parentNode.insertBefore(wrap, inp);
+    wrap.appendChild(inp);
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pw-eye';
+    btn.setAttribute('aria-label', lbl.show);
+    btn.setAttribute('aria-pressed', 'false');
+    btn.innerHTML = '<i class="bi bi-eye"></i>';
+    btn.addEventListener('click', function () {
+      var show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      btn.innerHTML = '<i class="bi bi-eye' + (show ? '-slash' : '') + '"></i>';
+      btn.setAttribute('aria-label', show ? lbl.hide : lbl.show);
+      btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+      inp.focus();
+    });
+    wrap.appendChild(btn);
+  });
+  // never submit a password while it is shown as plain text (browsers may otherwise save it as text)
+  document.addEventListener('submit', function (e) { e.target.querySelectorAll('.pw-field input[type=text]').forEach(function (i) { i.type = 'password'; }); }, true);
+
   // PWA
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(function () {});

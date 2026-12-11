@@ -191,7 +191,21 @@ function tt_solve_php(array $P, int $nodeLimit = 4000): array
     $tLoad = [];
     $cLoad = [];
     foreach ($units as $u) { $tLoad[$u['teacher']] = ($tLoad[$u['teacher']] ?? 0) + $u['len'] + count($P['teachers'][$u['teacher']]['unavailable'] ?? []) / 4; $cLoad[$u['class']] = ($cLoad[$u['class']] ?? 0) + $u['len']; }
-    usort($units, fn($a, $b) => [$b['len'], $tLoad[$b['teacher']], $cLoad[$b['class']], $a['subject']] <=> [$a['len'], $tLoad[$a['teacher']], $cLoad[$a['class']], $b['subject']]);
+    if (!empty($P['priority_daily'])) {
+        // Clash rule for sheet imports: a teacher with more periods per available day is placed first, so when two
+        // teachers compete for a day the busier one keeps it and the other is offered other days afterwards.
+        $daily = [];
+        foreach ($tLoad as $tid => $_) {
+            $periods = 0;
+            foreach ($units as $u) if ($u['teacher'] === $tid) $periods += $u['len'];
+            $free = 0;
+            foreach ($days as $d) for ($pi = 0; $pi < $nP; $pi++) if (empty($unavail[$tid][$d][$pi])) { $free++; break; }
+            $daily[$tid] = $periods / max(1, $free);
+        }
+        usort($units, fn($a, $b) => [$b['len'], $daily[$b['teacher']], $tLoad[$b['teacher']], $cLoad[$b['class']], $a['subject']] <=> [$a['len'], $daily[$a['teacher']], $tLoad[$a['teacher']], $cLoad[$a['class']], $b['subject']]);
+    } else {
+        usort($units, fn($a, $b) => [$b['len'], $tLoad[$b['teacher']], $cLoad[$b['class']], $a['subject']] <=> [$a['len'], $tLoad[$a['teacher']], $cLoad[$a['class']], $b['subject']]);
+    }
 
     $pickRoom = function (array $u, int $d, int $pi) use (&$S, $roomsByType, $classInfo) {
         $type = $u['room_type'] ?? 'classroom';
@@ -265,6 +279,7 @@ function tt_solve_php(array $P, int $nodeLimit = 4000): array
     };
     $status = 'ok';
     $unplaced = [];
+    $unplacedUnits = [];
     $hardErrors = count(array_filter($diag, fn($x) => $x['level'] === 'error'));
     $ok = false;
     if ($n > 0) {
@@ -287,7 +302,10 @@ function tt_solve_php(array $P, int $nodeLimit = 4000): array
                 $done = true;
                 break;
             }
-            if (!$done) $unplaced[] = $u['label'] . ($u['len'] === 2 ? ' (' . t('double') . ')' : '');
+            if (!$done) {
+                $unplaced[] = $u['label'] . ($u['len'] === 2 ? ' (' . t('double') . ')' : '');
+                $unplacedUnits[] = ['class' => $u['class'], 'subject' => $u['subject'], 'teacher' => $u['teacher'], 'len' => $u['len']];
+            }
         }
         if ($unplaced) {
             $status = 'infeasible';
@@ -306,7 +324,7 @@ function tt_solve_php(array $P, int $nodeLimit = 4000): array
         if (count($ks) > 1) $gaps += (max($ks) - min($ks) + 1) - count($ks);
     }
     return [
-        'status' => $status, 'entries' => $entries, 'unplaced' => $unplaced, 'diagnostics' => $diag,
+        'status' => $status, 'entries' => $entries, 'unplaced' => $unplaced, 'unplaced_units' => $unplacedUnits, 'diagnostics' => $diag,
         'stats' => ['units' => $n, 'nodes' => $nodes, 'teacher_gaps' => $gaps, 'seconds' => round(microtime(true) - $t0, 3), 'engine' => 'php-csp'],
     ];
 }
@@ -353,7 +371,7 @@ function tt_store_result(int $schoolId, array $P, array $res, string $name, ?int
     return tx(function () use ($schoolId, $P, $res, $name, $termId, $userId) {
         $vid = insert('timetable_versions', [
             'school_id' => $schoolId, 'term_id' => $termId, 'name' => $name, 'status' => 'draft', 'solver' => $res['stats']['engine'] ?? 'php-csp',
-            'diagnostics' => json_encode(['diagnostics' => $res['diagnostics'], 'stats' => $res['stats'], 'unplaced' => $res['unplaced'] ?? []], JSON_UNESCAPED_UNICODE),
+            'diagnostics' => json_encode(['diagnostics' => $res['diagnostics'], 'stats' => $res['stats'], 'unplaced' => $res['unplaced'] ?? [], 'source' => $P['source'] ?? 'builder'], JSON_UNESCAPED_UNICODE),
             'soft_score' => $res['stats']['teacher_gaps'] ?? null, 'created_by' => $userId,
         ]);
         foreach ($res['entries'] as $e) {

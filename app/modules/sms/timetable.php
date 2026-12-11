@@ -303,6 +303,8 @@ if ($a === 'mine') {
     require_sms(['teacher']);
     $v = latest_published();
     sms_layout_start(t('My timetable'), $v ? t('Published on :d', ['d' => fdate($v['published_at'])]) : '');
+    $toChoose = (int) val("SELECT COUNT(*) FROM tt_proposals p JOIN timetable_versions v ON v.id=p.version_id WHERE p.teacher_id=? AND p.status='pending' AND v.status='draft'", [uid()]);
+    if ($toChoose) echo '<div class="alert alert-warning d-flex justify-content-between align-items-center gap-2"><span><i class="bi bi-calendar-plus"></i> ' . e(t(':n lesson(s) did not fit in the days you gave. Please choose a time.', ['n' => $toChoose])) . '</span><a class="btn btn-sm btn-primary" href="' . e(url('sms/timetable', ['a' => 'proposals'])) . '">' . e(t('Choose')) . '</a></div>';
     if (!$v) echo empty_state(t('No timetable has been published yet.'), 'calendar') . '<div class="text-center"><a class="btn btn-sm btn-outline-primary" href="' . e(url('sms/timetable', ['a' => 'availability'])) . '"><i class="bi bi-calendar-check"></i> ' . e(t('Tell the school when you can teach')) . '</a></div>';
     else {
         $entries = tt_entries((int)$v['id'], 'teacher', uid());
@@ -335,6 +337,45 @@ if ($a === 'mine') {
 }
 
 // ----------------------------------------------------------------- Teachers: own availability and lesson swaps
+// Teachers: choose a proposed time for lessons that did not fit in the days they gave
+if (role() === 'teacher' && in_array($a, ['proposals', 'proposal_answer'], true)) {
+    $me = uid();
+    if (is_post()) {
+        csrf_check();
+        $p = one('SELECT * FROM tt_proposals WHERE id=? AND school_id=? AND teacher_id=?', [int_in('id'), $sid, $me]) ?: abort(404);
+        if ($p['status'] !== 'pending') { flash('error', t('This lesson has already been answered.')); redirect(url('sms/timetable', ['a' => 'proposals'])); }
+        $admins = array_map('intval', array_column(all("SELECT u.id FROM users u JOIN user_roles r ON r.user_id=u.id AND r.role='admin' WHERE u.school_id=? AND u.status='active'", [$sid]), 'id'));
+        if (post('decision') === 'decline') {
+            update('tt_proposals', ['status' => 'declined', 'decided_by' => $me, 'decided_at' => date('Y-m-d H:i:s')], 'id=?', [$p['id']]);
+            notify_many('sms', $admins, t('A teacher cannot take the proposed times'), sms_user()['name'] . ' · ' . (string) val('SELECT name FROM classes WHERE id=?', [$p['class_id']]) . ' · ' . (string) val('SELECT name FROM subjects WHERE id=?', [$p['subject_id']]) . (trim((string)post('note')) !== '' ? ' — ' . mb_substr(trim((string)post('note')), 0, 300) : ''), url('sms/timetable', ['a' => 'version', 'id' => $p['version_id']]));
+            flash('success', t('The administration has been told and will find another solution.'));
+        } elseif (tt_proposal_place($p, int_in('option'), $me)) {
+            update('timetable_versions', ['hard_conflicts' => count(tt_conflicts((int)$p['version_id']))], 'id=?', [$p['version_id']]);
+            audit('timetable.proposal_accepted', 'tt_proposal', $p['id']);
+            notify_many('sms', $admins, t('A teacher chose a time'), sms_user()['name'] . ' · ' . (string) val('SELECT name FROM classes WHERE id=?', [$p['class_id']]), url('sms/timetable', ['a' => 'version', 'id' => $p['version_id']]));
+            flash('success', t('Thank you. The lesson is now in the timetable.'));
+        } else flash('error', t('That time has just been taken. Please choose another one.'));
+        redirect(url('sms/timetable', ['a' => 'proposals']));
+    }
+    $list = all("SELECT p.*, c.name cname, s.name sname, v.name vname, v.status vstatus FROM tt_proposals p JOIN classes c ON c.id=p.class_id JOIN subjects s ON s.id=p.subject_id JOIN timetable_versions v ON v.id=p.version_id WHERE p.teacher_id=? AND p.school_id=? AND v.status<>'archived' ORDER BY p.status='pending' DESC, p.id DESC LIMIT 50", [$me, $sid]);
+    sms_layout_start(t('Lessons to place'), t('These lessons did not fit in the days you gave. Choose the time that suits you best.'));
+    echo '<div class="mb-2"><a class="small" href="' . e(url('sms/timetable', ['a' => 'mine'])) . '"><i class="bi bi-arrow-left"></i> ' . e(t('My timetable')) . '</a></div>';
+    foreach ($list as $p) {
+        $opts = $p['vstatus'] === 'draft' ? tt_proposal_options($p) : (json_decode((string)$p['options'], true) ?: []);
+        echo '<div class="card shadow-sm mb-3"><div class="card-body"><div class="d-flex justify-content-between gap-2 mb-2"><div><b>' . e($p['cname']) . ' · ' . e($p['sname']) . '</b>' . ((int)$p['len'] === 2 ? ' <span class="badge text-bg-light">' . e(t('double period')) . '</span>' : '') . '<div class="small text-muted">' . e($p['vname']) . '</div></div>' . badge($p['status']) . '</div>';
+        if ($p['status'] === 'pending') {
+            if (!$opts) echo '<div class="small text-muted">' . e(t('No free time was found. The administration will contact you.')) . '</div>';
+            echo '<div class="d-grid gap-2">';
+            foreach ($opts as $i => $o) echo '<form method="post" action="' . e(url('sms/timetable', ['a' => 'proposal_answer'])) . '">' . csrf_field() . '<input type="hidden" name="id" value="' . (int)$p['id'] . '"><input type="hidden" name="option" value="' . $i . '"><button class="btn btn-outline-primary w-100 text-start d-flex justify-content-between align-items-center"><span><b>' . e(day_name((int)$o['day'])) . '</b> · ' . e($o['start'] . '–' . $o['end']) . '</span><span class="small">' . e(!empty($o['declared']) ? t('within your hours') : t('a new time for you')) . '</span></button></form>';
+            echo '</div><form method="post" action="' . e(url('sms/timetable', ['a' => 'proposal_answer'])) . '" class="d-flex gap-2 mt-2">' . csrf_field() . '<input type="hidden" name="id" value="' . (int)$p['id'] . '"><input type="hidden" name="decision" value="decline"><input class="form-control form-control-sm" name="note" maxlength="300" placeholder="' . e(t('None of these times suits me because…')) . '"><button class="btn btn-sm btn-light text-nowrap">' . e(t('None works')) . '</button></form>';
+        } elseif ($p['status'] === 'accepted' && ($c = json_decode((string)$p['chosen'], true))) echo '<div class="small text-success"><i class="bi bi-check-circle"></i> ' . e(day_name((int)$c['day']) . ' · ' . $c['start'] . '–' . $c['end']) . '</div>';
+        echo '</div></div>';
+    }
+    if (!$list) echo empty_state(t('Nothing to choose. All your lessons fit in your available days.'), 'check2-circle');
+    sms_layout_end();
+    exit;
+}
+
 if (role() === 'teacher' && in_array($a, ['availability', 'availability_save', 'swaps', 'swap_request', 'swap_answer', 'swap_cancel'], true)) {
     $me = uid();
     $selfOk = (int)(school()['availability_self'] ?? 1) === 1;
@@ -603,7 +644,9 @@ if (is_post()) {
             back();
         }
         $diag = json_decode((string)$v['diagnostics'], true) ?: [];
-        if (!empty($diag['unplaced']) && !post('accept_incomplete')) { flash('error', t('Some lessons are unplaced. Tick “Publish incomplete timetable” to confirm.')); back(); }
+        $hasProps = (int) val('SELECT COUNT(*) FROM tt_proposals WHERE version_id=?', [$v['id']]);
+        $missing = $hasProps ? (int) val("SELECT COUNT(*) FROM tt_proposals WHERE version_id=? AND status<>'accepted'", [$v['id']]) : count($diag['unplaced'] ?? []);
+        if ($missing && !post('accept_incomplete')) { flash('error', t('Some lessons are unplaced. Tick “Publish incomplete timetable” to confirm.')); back(); }
         tx(function () use ($v, $sid) {
             q("UPDATE timetable_versions SET status='archived' WHERE school_id=? AND status='published'", [$sid]);
             update('timetable_versions', ['status' => 'published', 'published_by' => uid(), 'published_at' => date('Y-m-d H:i:s'), 'hard_conflicts' => 0], 'id=?', [$v['id']]);
@@ -628,6 +671,49 @@ if (is_post()) {
         });
         audit('timetable.duplicate', 'timetable_version', $nid, 'success', ['from' => $v['id']]);
         redirect(url('sms/timetable', ['a' => 'version', 'id' => $nid]));
+    }
+    if ($a === 'sheet_import') {
+        $f = $_FILES['sheet'] ?? null;
+        $ext = strtolower(pathinfo((string)($f['name'] ?? ''), PATHINFO_EXTENSION));
+        if (!$f || $f['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($f['tmp_name'])) { flash('error', t('Choose the filled Excel file first.')); redirect(url('sms/timetable') . '#tt-sheet'); }
+        if (!in_array($ext, ['xlsx', 'csv'], true) || $f['size'] > 2 * 1024 * 1024) { flash('error', t('Upload the sheet as an Excel (.xlsx) or CSV file, under 2 MB.')); redirect(url('sms/timetable') . '#tt-sheet'); }
+        try { $rows = $ext === 'csv' ? csv_read($f['tmp_name']) : xlsx_read($f['tmp_name'], t('Teachers')); }
+        catch (Throwable $e) { flash('error', $e->getMessage()); redirect(url('sms/timetable') . '#tt-sheet'); }
+        $parsed = tt_sheet_parse($rows, $sid);
+        $_SESSION['tt_sheet'] = ['parsed' => $parsed, 'file' => mb_substr((string)$f['name'], 0, 120), 'at' => time()];
+        audit('timetable.sheet_uploaded', 'school', $sid, 'success', ['teachers' => count($parsed['teachers']), 'errors' => count($parsed['errors'])]);
+        redirect(url('sms/timetable', ['a' => 'sheet_review']));
+    }
+    if ($a === 'sheet_apply') {
+        $s = $_SESSION['tt_sheet'] ?? null;
+        if (!$s || $s['parsed']['errors'] || !$s['parsed']['teachers']) { flash('error', t('Upload a sheet without errors first.')); redirect(url('sms/timetable') . '#tt-sheet'); }
+        $plan = tt_sheet_allocate($s['parsed'], $sid);
+        $res0 = tt_sheet_apply($s['parsed'], $plan, $sid, uid());
+        unset($_SESSION['tt_sheet']);
+        audit('timetable.sheet_applied', 'school', $sid, 'success', ['teachers' => count($s['parsed']['teachers']), 'assignments_changed' => $res0['assignments_changed']]);
+        if (!school_has('solver')) { flash('warning', t('Availability and classes were saved. Automatic creation is part of the Professional plan, so the timetable itself must be filled in by hand.')); redirect(url('sms/timetable')); }
+        @set_time_limit(120);
+        $P = tt_build_problem($sid);
+        $P['priority_daily'] = true;   // clash rule: the teacher with more periods a day keeps the day
+        $P['source'] = 'sheet';
+        $res = tt_solve_php($P);
+        $vid = tt_store_result($sid, $P, $res, t('From teachers’ sheet') . ' ' . date('d/m H:i'), current_term()['id'] ?? null, uid());
+        $n = tt_build_proposals($vid, $res['unplaced_units'] ?? [], $sid);
+        audit('timetable.generate', 'timetable_version', $vid, $res['status'] === 'ok' ? 'success' : 'failure', ['source' => 'sheet', 'proposals' => $n]);
+        flash($n ? 'warning' : 'success', $n ? t('Timetable created from the sheet. :n lesson(s) did not fit; their teachers have been asked to choose one of the proposed times.', ['n' => $n]) : t('Timetable created from the sheet with every lesson placed and no clashes.'));
+        redirect(url('sms/timetable', ['a' => 'version', 'id' => $vid]));
+    }
+    if ($a === 'proposal_place') {
+        $p = one('SELECT * FROM tt_proposals WHERE id=? AND school_id=?', [int_in('id'), $sid]) ?: abort(404);
+        $v = tfind('timetable_versions', (int)$p['version_id']);
+        if ($v['status'] !== 'draft') { flash('error', t('Only draft versions can be edited. Duplicate the published version first.')); back(); }
+        if (tt_proposal_place($p, int_in('option'), uid())) {
+            update('timetable_versions', ['hard_conflicts' => count(tt_conflicts((int)$v['id']))], 'id=?', [$v['id']]);
+            notify('sms', (int)$p['teacher_id'], t('A lesson was added to your timetable'), (string) val('SELECT name FROM classes WHERE id=?', [$p['class_id']]) . ' · ' . (string) val('SELECT name FROM subjects WHERE id=?', [$p['subject_id']]), url('sms/timetable', ['a' => 'proposals']));
+            audit('timetable.proposal_placed', 'tt_proposal', $p['id']);
+            flash('success', t('Lesson placed. The teacher has been told.'));
+        } else flash('error', t('That time has just been taken. Please choose another one.'));
+        redirect(url('sms/timetable', ['a' => 'version', 'id' => $v['id']]));
     }
     if ($a === 'availability_self') {
         update('schools', ['availability_self' => post('on') ? 1 : 0], 'id=?', [$sid]);
@@ -701,7 +787,9 @@ if ($a === 'version') {
     echo '<div class="mb-2 no-print"><a class="small" href="' . e(url('sms/timetable')) . '"><i class="bi bi-arrow-left"></i> ' . e(t('Timetable builder')) . '</a></div>';
     // Summary in one sentence: can this be published?
     $placed = (int) val('SELECT COUNT(*) FROM timetable_entries WHERE version_id=?', [$v['id']]);
-    $unplacedN = count($diag['unplaced'] ?? []);
+    $props = all('SELECT p.*, c.name cname, s.name sname, u.name tname FROM tt_proposals p JOIN classes c ON c.id=p.class_id JOIN subjects s ON s.id=p.subject_id JOIN users u ON u.id=p.teacher_id WHERE p.version_id=? ORDER BY p.status=\'pending\' DESC, u.name', [$v['id']]);
+    // Lessons still missing = proposals not yet accepted (sheet imports), else what the generator could not place
+    $unplacedN = $props ? count(array_filter($props, fn($p) => $p['status'] !== 'accepted')) : count($diag['unplaced'] ?? []);
     if ($v['status'] === 'draft') {
         if ($conf) echo '<div class="alert alert-danger d-flex gap-3 align-items-start"><i class="bi bi-x-octagon fs-4"></i><div><b>' . e(t('Not ready yet: :n clash(es) to fix.', ['n' => count($conf)])) . '</b><div class="small">' . e(t('A clash means a teacher, class or room is in two places at once. Click a lesson below to move it.')) . '</div></div></div>';
         elseif ($unplacedN) echo '<div class="alert alert-warning d-flex gap-3 align-items-start"><i class="bi bi-exclamation-triangle fs-4"></i><div><b>' . e(t(':p lessons placed, :n could not be placed.', ['p' => $placed, 'n' => $unplacedN])) . '</b><div class="small">' . e(t('Nothing clashes, but some lessons have no slot. See “What could not be done” below, fix the cause and create the timetable again, or add the missing lessons by hand.')) . '</div></div></div>';
@@ -712,7 +800,7 @@ if ($a === 'version') {
     echo '</div><form action="index.php"><input type="hidden" name="r" value="sms/timetable"><input type="hidden" name="a" value="version"><input type="hidden" name="id" value="' . (int)$v['id'] . '"><input type="hidden" name="mode" value="' . e($mode) . '"><select class="form-select form-select-sm" name="key" onchange="this.form.submit()">' . sel($opts, $key, false) . '</select></form>';
     echo '<div class="ms-auto d-flex gap-2">';
     if ($v['status'] === 'draft') {
-        echo '<form method="post" action="' . e(url('sms/timetable', ['a' => 'publish'])) . '" class="d-flex gap-2 align-items-center">' . csrf_field() . '<input type="hidden" name="id" value="' . (int)$v['id'] . '">' . (!empty($diag['unplaced']) ? '<label class="small"><input type="checkbox" name="accept_incomplete" value="1"> ' . e(t('Publish incomplete timetable')) . '</label>' : '') . '<button class="btn btn-sm btn-success"' . ($conf ? ' disabled title="' . e(t('Resolve conflicts first')) . '"' : '') . '><i class="bi bi-send"></i> ' . e(t('Publish')) . '</button></form>';
+        echo '<form method="post" action="' . e(url('sms/timetable', ['a' => 'publish'])) . '" class="d-flex gap-2 align-items-center">' . csrf_field() . '<input type="hidden" name="id" value="' . (int)$v['id'] . '">' . ($unplacedN ? '<label class="small"><input type="checkbox" name="accept_incomplete" value="1"> ' . e(t('Publish incomplete timetable')) . '</label>' : '') . '<button class="btn btn-sm btn-success"' . ($conf ? ' disabled title="' . e(t('Resolve conflicts first')) . '"' : '') . '><i class="bi bi-send"></i> ' . e(t('Publish')) . '</button></form>';
         if ($mode === 'class') echo post_button(url('sms/timetable', ['a' => 'lock_class']), '<i class="bi bi-lock"></i> ' . e(t('Lock class')), 'btn-sm btn-outline-secondary', '', ['id' => $v['id'], 'class' => $key, 'lock' => 1]);
     }
     echo post_button(url('sms/timetable', ['a' => 'duplicate']), '<i class="bi bi-files"></i> ' . e(t('Duplicate')), 'btn-sm btn-light', '', ['id' => $v['id']]);
@@ -722,6 +810,24 @@ if ($a === 'version') {
         echo '<div class="card shadow-sm border-danger mb-3"><div class="card-body"><h2 class="h6 text-danger"><i class="bi bi-exclamation-octagon"></i> ' . e(t('Clashes to fix')) . '</h2><ul class="mb-0">';
         foreach ($conf as $c) echo tt_conflict_html($c);
         echo '</ul></div></div>';
+    }
+    if ($props) {
+        $pend = array_filter($props, fn($p) => $p['status'] !== 'accepted');
+        echo '<div class="card shadow-sm mb-3' . ($pend ? ' border-warning' : '') . '"><div class="card-body"><h2 class="h6"><i class="bi bi-calendar-plus"></i> ' . e(t('Lessons waiting for a teacher’s choice')) . ' <span class="badge text-bg-' . ($pend ? 'warning' : 'success') . '">' . count($pend) . '</span></h2>'
+            . '<div class="small text-muted mb-2">' . e(t('These lessons lost a clash to a teacher with more periods that day. Their teacher was offered the free times below; you can also place one yourself.')) . '</div>';
+        foreach ($props as $p) {
+            $opts = $v['status'] === 'draft' ? tt_proposal_options($p) : (json_decode((string)$p['options'], true) ?: []);
+            echo '<div class="border-top py-2"><div class="d-flex flex-wrap justify-content-between gap-2"><div><b>' . e($p['tname']) . '</b> · ' . e($p['cname']) . ' · ' . e($p['sname']) . ((int)$p['len'] === 2 ? ' (' . e(t('double')) . ')' : '') . '</div>' . badge($p['status']) . '</div>';
+            if ($p['status'] === 'pending' && $v['status'] === 'draft') {
+                echo '<div class="d-flex flex-wrap gap-2 mt-1">';
+                foreach ($opts as $i => $o) echo post_button(url('sms/timetable', ['a' => 'proposal_place']), e(day_name((int)$o['day']) . ' ' . $o['start'] . '–' . $o['end']), 'btn-sm btn-outline-primary', t('Place this lesson here?'), ['id' => $p['id'], 'option' => $i]);
+                if (!$opts) echo '<span class="small text-muted">' . e(t('No free time left for this class and teacher. Move another lesson, or add it by hand.')) . '</span>';
+                echo '</div>';
+            } elseif ($p['status'] === 'accepted' && ($c = json_decode((string)$p['chosen'], true))) echo '<div class="small text-success"><i class="bi bi-check-circle"></i> ' . e(day_name((int)$c['day']) . ' · ' . $c['start'] . '–' . $c['end']) . '</div>';
+            elseif ($p['status'] === 'declined') echo '<div class="small text-danger">' . e(t('The teacher cannot take any of these times.')) . '</div>';
+            echo '</div>';
+        }
+        echo '</div></div>';
     }
     $gridEntries = tt_entries((int)$v['id'], $mode, $key);
     echo '<div class="card shadow-sm"><div class="card-body">' . tt_grid((int)$v['id'], $mode, $key, $v['status'] === 'draft', $clashIds) . tt_legend($gridEntries, $mode)
@@ -741,6 +847,62 @@ if ($a === 'version') {
         }
         echo '</div></div>';
     }
+    sms_layout_end();
+    exit;
+}
+
+if ($a === 'sheet_template') {
+    $bytes = tt_sheet_template($sid);
+    audit('timetable.sheet_downloaded', 'school', $sid);
+    header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    header('Content-Disposition: attachment; filename="credora-teachers-availability.xlsx"');
+    header('Content-Length: ' . strlen($bytes));
+    echo $bytes;
+    exit;
+}
+
+if ($a === 'sheet_review') {
+    $s = $_SESSION['tt_sheet'] ?? null;
+    if (!$s) redirect(url('sms/timetable') . '#tt-sheet');
+    $parsed = $s['parsed'];
+    $ok = !$parsed['errors'] && $parsed['teachers'];
+    $plan = $ok ? tt_sheet_allocate($parsed, $sid) : null;
+    $periods = tt_teaching_periods($sid);
+    sms_layout_start(t('Check the teachers’ sheet'), $s['file']);
+    echo '<div class="mb-2"><a class="small" href="' . e(url('sms/timetable')) . '"><i class="bi bi-arrow-left"></i> ' . e(t('Timetable builder')) . '</a></div>';
+    if ($parsed['errors']) {
+        echo '<div class="card shadow-sm border-danger mb-3"><div class="card-body"><h2 class="h6 text-danger"><i class="bi bi-x-octagon"></i> ' . e(t('Correct these lines in the sheet, then upload it again')) . '</h2>';
+        foreach ($parsed['errors'] as [$line, $msg]) echo '<div class="tt-issue"><span class="badge text-bg-danger">' . ($line ? e(t('Line :n', ['n' => $line])) : '') . '</span><span>' . e($msg) . '</span></div>';
+        echo '</div></div>';
+    }
+    if ($parsed['warnings']) {
+        echo '<div class="card shadow-sm mb-3"><div class="card-body"><h2 class="h6"><i class="bi bi-exclamation-triangle text-warning"></i> ' . e(t('Worth a look')) . '</h2>';
+        foreach ($parsed['warnings'] as [$line, $msg]) echo '<div class="small mb-1"><span class="badge text-bg-light">' . e(t('Line :n', ['n' => $line])) . '</span> ' . e($msg) . '</div>';
+        echo '</div></div>';
+    }
+    // What each teacher wrote, as understood
+    echo '<div class="card shadow-sm mb-3"><div class="card-body"><h2 class="h6">' . e(t(':n teacher(s) read from the sheet', ['n' => count($parsed['teachers'])])) . '</h2><div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>' . e(t('Teacher')) . '</th><th>' . e(t('Subjects')) . '</th><th>' . e(t('Available days')) . '</th><th>' . e(t('Hours')) . '</th>' . ($plan ? '<th class="text-end">' . e(t('Periods given')) . '</th>' : '') . '</tr></thead><tbody>';
+    foreach ($parsed['teachers'] as $tid => $t) {
+        $hours = ($t['from'] ? substr($t['from'], 0, 5) : '') . ($t['from'] || $t['until'] ? '–' : '') . ($t['until'] ? substr($t['until'], 0, 5) : '');
+        $over = $plan && $plan['load'][$tid] > $plan['cap'][$tid];
+        echo '<tr><td><b>' . e($t['name']) . '</b>' . (tt_norm($t['sheet_name']) !== tt_norm($t['name']) ? '<div class="x-small text-muted">' . e(t('written “:n”', ['n' => $t['sheet_name']])) . '</div>' : '') . '</td><td class="small">' . e(implode(', ', $t['subjects'])) . '</td><td class="small">' . e(implode(', ', array_map(fn($d) => day_name($d), $t['days']))) . '</td><td class="small">' . e($hours ?: t('all day')) . ($t['max_day'] ? '<div class="x-small text-muted">' . e(t('max :n a day', ['n' => $t['max_day']])) . '</div>' : '') . '</td>'
+            . ($plan ? '<td class="text-end"><span class="' . ($over ? 'text-danger fw-semibold' : '') . '">' . (int)$plan['load'][$tid] . '</span> / ' . (int)$plan['cap'][$tid] . '</td>' : '') . '</tr>';
+    }
+    echo '</tbody></table></div>' . ($plan ? '<div class="small text-muted">' . e(t('Periods given / periods the teacher is available in a week.')) . '</div>' : '') . '</div></div>';
+    if ($plan) {
+        if ($plan['issues']) { echo '<div class="card shadow-sm mb-3"><div class="card-body"><h2 class="h6"><i class="bi bi-info-circle text-primary"></i> ' . e(t('Before you continue')) . '</h2>'; foreach ($plan['issues'] as $m) echo '<div class="tt-issue"><i class="bi bi-exclamation-circle"></i><span>' . e($m) . '</span></div>'; echo '</div></div>'; }
+        $names = array_column(all("SELECT u.id, u.name FROM users u WHERE u.school_id=?", [$sid]), 'name', 'id');
+        $changes = array_filter($plan['alloc'], fn($x) => !$x['kept'] && $x['previous'] !== $x['teacher']);
+        echo '<div class="card shadow-sm mb-3"><div class="card-body"><h2 class="h6">' . e(t('Classes allocated to teachers')) . '</h2><div class="small text-muted mb-2">' . e(t(':n change(s) from the current allocation are highlighted.', ['n' => count($changes)])) . '</div><div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>' . e(t('Class')) . '</th><th>' . e(t('Subject')) . '</th><th class="text-end">' . e(t('Periods a week')) . '</th><th>' . e(t('Teacher')) . '</th></tr></thead><tbody>';
+        foreach ($plan['alloc'] as $x) {
+            $chg = !$x['kept'] && $x['previous'] !== $x['teacher'];
+            echo '<tr' . ($chg ? ' class="table-warning"' : '') . '><td>' . e($x['cname']) . '</td><td>' . e($x['sname']) . '</td><td class="text-end">' . (int)$x['ppw'] . '</td><td>' . e($names[$x['teacher']] ?? '?') . ($chg ? '<div class="x-small text-muted">' . e($x['previous'] ? t('was :t', ['t' => $names[$x['previous']] ?? '?']) : t('new')) . '</div>' : '') . ($x['kept'] ? ' <span class="x-small text-muted">' . e(t('(not in the sheet, kept)')) . '</span>' : '') . '</td></tr>';
+        }
+        echo '</tbody></table></div></div></div>';
+        echo '<form method="post" action="' . e(url('sms/timetable', ['a' => 'sheet_apply'])) . '" class="card shadow-sm border-primary"><div class="card-body">' . csrf_field()
+            . '<h2 class="h6">' . e(t('Create the timetable')) . '</h2><ul class="small mb-3 ps-3"><li>' . e(t('Each teacher’s available days and hours are saved.')) . '</li><li>' . e(t('The classes above are allocated to the teachers.')) . '</li><li>' . e(t('A draft timetable is created. When two teachers compete for a day, the teacher with more periods that day keeps it.')) . '</li><li>' . e(t('Lessons that do not fit are proposed to their teacher on other free days and times; the teacher chooses one in the app.')) . '</li></ul>'
+            . '<button class="btn btn-primary btn-lg"><i class="bi bi-magic"></i> ' . e(t('Save and create the timetable')) . '</button></div></form>';
+    } else echo '<a class="btn btn-outline-primary" href="' . e(url('sms/timetable') . '#tt-sheet') . '">' . e(t('Upload the corrected sheet')) . '</a>';
     sms_layout_end();
     exit;
 }
@@ -811,6 +973,16 @@ sms_layout_start(t('Timetable builder'), t('Four steps: set the school day, chec
 ?>
 <div class="row g-3">
   <div class="col-lg-8">
+    <div class="card shadow-sm mb-3 border-primary" id="tt-sheet"><div class="card-body">
+      <h2 class="h6 mb-1"><i class="bi bi-file-earmark-spreadsheet text-success"></i> <?= e(t('Fastest: build it from a teachers’ sheet')) ?></h2>
+      <div class="small text-muted mb-3"><?= e(t('Teachers write their subjects and the days they can come in one Excel sheet. CREDORA allocates the classes and creates the timetable.')) ?></div>
+      <div class="row g-3 align-items-end">
+        <div class="col-md-4"><div class="tt-mini"><span>1</span><?= e(t('Download the sheet: your teachers are already listed.')) ?></div><a class="btn btn-sm btn-outline-success mt-2 w-100" href="<?= e(url('sms/timetable', ['a' => 'sheet_template'])) ?>"><i class="bi bi-download"></i> <?= e(t('Excel sheet')) ?></a></div>
+        <div class="col-md-4"><div class="tt-mini"><span>2</span><?= e(t('Each teacher fills in their subjects (one or several) and available days.')) ?></div></div>
+        <div class="col-md-4"><form method="post" enctype="multipart/form-data" action="<?= e(url('sms/timetable', ['a' => 'sheet_import'])) ?>"><?= csrf_field() ?><div class="tt-mini"><span>3</span><?= e(t('Upload the filled sheet and check it.')) ?></div><input class="form-control form-control-sm mt-2" type="file" name="sheet" accept=".xlsx,.csv" required><button class="btn btn-sm btn-primary mt-2 w-100"><i class="bi bi-upload"></i> <?= e(t('Upload and check')) ?></button></form></div>
+      </div>
+      <div class="small text-muted mt-3"><i class="bi bi-info-circle"></i> <?= e(t('When two teachers compete for the same day, the one with more periods that day keeps it; the other is offered free days and times to choose from.')) ?></div>
+    </div></div>
 <?php
 // Step 1 · the school day
 $b = '';

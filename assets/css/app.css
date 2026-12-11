@@ -80,6 +80,14 @@ a:focus-visible, button:focus-visible, .form-control:focus, .form-select:focus {
 .tt-version { padding: 10px 0; border-bottom: 1px solid #EEF0F5; }
 .tt-version:last-child { border-bottom: 0; }
 .min-w-0 { min-width: 0; }
+.tt-mini { display: flex; gap: 10px; align-items: flex-start; font-size: .875rem; }
+.tt-mini > span { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: #EEF0FF; color: var(--edv-indigo); font-weight: 700; font-size: .8rem; }
+/* show/hide password */
+.pw-field { position: relative; display: block; }
+.pw-field > input { padding-right: 2.75rem; }
+.pw-eye { position: absolute; top: 0; right: 0; height: 100%; width: 2.75rem; display: grid; place-items: center; border: 0; background: transparent; color: #6B7280; border-radius: 0 .5rem .5rem 0; }
+.pw-eye:hover { color: var(--edv-indigo); }
+.pw-eye:focus-visible { outline: 2px solid var(--edv-indigo); outline-offset: -2px; }
 /* teacher availability grid: green = available, grey = not available */
 .av-grid td { padding: 3px !important; }
 .av-cell { display: block; cursor: pointer; margin: 0; }

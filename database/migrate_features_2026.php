@@ -165,6 +165,14 @@ $T("CREATE TABLE IF NOT EXISTS lesson_swaps (
 )");
 $add('schools', 'availability_self', 'TINYINT(1) NOT NULL DEFAULT 1');
 
+// ---- Timetable from a teachers' sheet: lessons that lost a clash wait for the teacher to pick a proposed time
+$T("CREATE TABLE IF NOT EXISTS tt_proposals (
+    id INT AUTO_INCREMENT PRIMARY KEY, school_id INT NOT NULL, version_id INT NOT NULL, teacher_id INT NOT NULL, class_id INT NOT NULL, subject_id INT NOT NULL,
+    len TINYINT NOT NULL DEFAULT 1, options TEXT NOT NULL, status ENUM('pending','accepted','declined') NOT NULL DEFAULT 'pending',
+    chosen TEXT NULL, decided_by INT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, decided_at DATETIME NULL,
+    KEY ix_ttp_version (version_id, status), KEY ix_ttp_teacher (teacher_id, status)
+)");
+
 // ---- USSD access for parents without smartphones
 $add('users', 'ussd_pin', 'VARCHAR(255) NULL');
 $add('users', 'ussd_fails', 'TINYINT NOT NULL DEFAULT 0');

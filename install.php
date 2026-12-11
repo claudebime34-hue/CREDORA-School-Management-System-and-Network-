@@ -95,4 +95,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   </div></form>
 <?php endif; ?>
 <p class="small text-muted mt-4">CREDORA — A CodeRoot Technologies product · Engineered by Bime Claude &amp; 3T Tech</p>
-</div></body></html>
+</div>
+<script>
+// Show/hide button on each password field, so the installer can check what was typed
+document.querySelectorAll('input[type=password]').forEach(function (i) {
+  var g = document.createElement('div'); g.className = 'input-group'; i.parentNode.insertBefore(g, i); g.appendChild(i);
+  var b = document.createElement('button'); b.type = 'button'; b.className = 'btn btn-outline-secondary'; b.textContent = 'Show';
+  b.addEventListener('click', function () { var s = i.type === 'password'; i.type = s ? 'text' : 'password'; b.textContent = s ? 'Hide' : 'Show'; });
+  g.appendChild(b);
+});
+</script>
+</body></html>
