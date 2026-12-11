@@ -41,7 +41,7 @@ if (is_post() && $a === 'register') {
     if (!filter_var($email, FILTER_VALIDATE_EMAIL) || mb_strlen($name) < 3) { flash('error', t('Enter your name and a valid email.')); redirect(url('connect/auth', ['a' => 'register_form'])); }
     if ($err = password_ok((string)post('password'))) { flash('error', $err); redirect(url('connect/auth', ['a' => 'register_form'])); }
     if (!post('terms')) { flash('error', t('Please accept the terms and privacy policy.')); redirect(url('connect/auth', ['a' => 'register_form'])); }
-    if (val('SELECT 1 FROM platform_users WHERE email=?', [$email])) { flash('error', t('An account with this email already exists. Sign in instead.')); redirect(url('connect/auth', ['a' => 'register_form'])); }
+    if (val('SELECT 1 FROM platform_users WHERE email=?', [$email])) { field_error('email', t('An account with this email already exists. Sign in instead.')); redirect(url('connect/auth', ['a' => 'register_form'])); }
     $id = tx(function () use ($email, $name) {
         $id = insert('platform_users', ['type' => 'teacher', 'name' => mb_substr($name, 0, 160), 'email' => $email, 'phone' => post('phone'), 'password_hash' => hash_password((string)post('password')), 'language' => lang()]);
         insert('teacher_profiles', ['user_id' => $id, 'visibility' => json_encode(['public_email' => 'connections', 'public_phone' => 'private'])]);

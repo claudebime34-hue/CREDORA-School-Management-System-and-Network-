@@ -18,10 +18,40 @@ function tt_days(int $schoolId): array
     return array_values(array_filter(array_map('intval', explode(',', $s['school_days'] ?? '1,2,3,4,5'))));
 }
 
+/** Every day on which some class has lessons: the school days, plus Saturday when an examination class has Saturday classes. */
+function tt_all_days(int $schoolId): array
+{
+    $days = tt_days($schoolId);
+    if (!in_array(6, $days, true) && val('SELECT 1 FROM classes WHERE school_id=? AND saturday=1 LIMIT 1', [$schoolId])) $days[] = 6;
+    sort($days);
+    return $days;
+}
+
+/** The days one class has lessons (Monday–Saturday for classes with Saturday classes). */
+function tt_class_days(int $classId): array
+{
+    $c = one('SELECT school_id, saturday FROM classes WHERE id=?', [$classId]);
+    if (!$c) return [];
+    $days = tt_days((int)$c['school_id']);
+    if ((int)$c['saturday'] === 1 && !in_array(6, $days, true)) $days[] = 6;
+    sort($days);
+    return $days;
+}
+
+const TT_STREAMS = ['general' => 'General', 'arts' => 'Arts', 'science' => 'Science', 'commercial' => 'Commercial', 'technical' => 'Technical'];
+/** Stream name in the current language ("Arts" the stream is not "Arts" the subject, so it has its own French name). */
+function tt_stream_name(string $k): string
+{
+    $fr = ['general' => 'Générale', 'arts' => 'Littéraire', 'science' => 'Scientifique', 'commercial' => 'Commerciale', 'technical' => 'Technique'];
+    return lang() === 'fr' ? ($fr[$k] ?? $k) : (TT_STREAMS[$k] ?? $k);
+}
+const TT_BIG_LOAD = 8;     // a teacher with at least this many periods a week teaches a full day (≥ TT_MIN_DAY periods) when they come
+const TT_MIN_DAY = 4;
+
 /** Build the solver problem (shared by PHP and OR-Tools engines). */
 function tt_build_problem(int $schoolId, ?int $lockFromVersion = null): array
 {
-    $days = tt_days($schoolId);
+    $days = tt_all_days($schoolId);
     $periods = tt_teaching_periods($schoolId);
     $allPeriods = all('SELECT id, sort, is_break FROM periods WHERE school_id=? ORDER BY sort, start_time', [$schoolId]);
     $pos = [];
@@ -32,11 +62,14 @@ function tt_build_problem(int $schoolId, ?int $lockFromVersion = null): array
     }
     $classes = all('SELECT c.*, (SELECT COUNT(*) FROM students st WHERE st.class_id=c.id AND st.status="active") AS size FROM classes c WHERE c.school_id=?', [$schoolId]);
     $rooms = all('SELECT * FROM rooms WHERE school_id=?', [$schoolId]);
-    $cs = all('SELECT cs.*, s.room_type, s.name AS subject_name, c.name AS class_name FROM class_subjects cs JOIN subjects s ON s.id=cs.subject_id JOIN classes c ON c.id=cs.class_id WHERE cs.school_id=?', [$schoolId]);
+    $cs = all('SELECT cs.*, s.room_type, s.stream, s.name AS subject_name, c.name AS class_name, c.split_streams FROM class_subjects cs JOIN subjects s ON s.id=cs.subject_id JOIN classes c ON c.id=cs.class_id WHERE cs.school_id=?', [$schoolId]);
+    // A subject of a class may be shared by several teachers, each with their own periods and part
     $assign = [];
     foreach (all('SELECT * FROM teacher_assignments WHERE school_id=? AND start_date<=CURDATE() AND (end_date IS NULL OR end_date>=CURDATE()) ORDER BY id', [$schoolId]) as $a) {
-        $assign[$a['class_id'] . ':' . $a['subject_id']] ??= (int)$a['teacher_id'];
+        $assign[$a['class_id'] . ':' . $a['subject_id']][(int)$a['teacher_id']] ??= ['teacher' => (int)$a['teacher_id'], 'periods' => $a['periods'] !== null ? (int)$a['periods'] : null, 'part' => (string)($a['part'] ?? '')];
     }
+    $schoolDays = tt_days($schoolId);
+    $allDays = $days;
     $teachers = [];
     foreach (all("SELECT u.id, u.name, COALESCE(sp.max_periods_day, 6) AS max_day FROM users u JOIN user_roles r ON r.user_id=u.id AND r.role='teacher' LEFT JOIN staff_profiles sp ON sp.user_id=u.id WHERE u.school_id=?", [$schoolId]) as $t) {
         $teachers[$t['id']] = ['name' => $t['name'], 'max_day' => (int)$t['max_day'], 'unavailable' => []];
@@ -69,19 +102,49 @@ function tt_build_problem(int $schoolId, ?int $lockFromVersion = null): array
     }
     $lessons = [];
     $diag = [];
+    $phpOnly = false;
     foreach ($cs as $row) {
-        $t = $assign[$row['class_id'] . ':' . $row['subject_id']] ?? null;
-        if (!$t) {
+        $who = array_values($assign[$row['class_id'] . ':' . $row['subject_id']] ?? []);
+        if (!$who) {
             $diag[] = ['level' => 'error', 'msg' => t('No teacher assigned for :s in :c.', ['s' => $row['subject_name'], 'c' => $row['class_name']])];
             continue;
         }
-        $lessons[] = ['class' => (int)$row['class_id'], 'subject' => (int)$row['subject_id'], 'teacher' => $t, 'ppw' => (int)$row['periods_per_week'], 'doubles' => (int)$row['double_periods'], 'room_type' => $row['room_type'] ?: 'classroom', 'label' => $row['class_name'] . ' · ' . $row['subject_name']];
+        $ppw = (int)$row['periods_per_week'];
+        // Split the weekly periods: stated shares first, the rest evenly among teachers without a number
+        if (count($who) > 1) {
+            $phpOnly = true;
+            $fixed = array_sum(array_map(fn($w) => (int)$w['periods'], array_filter($who, fn($w) => $w['periods'] !== null)));
+            $free = array_values(array_filter(array_keys($who), fn($i) => $who[$i]['periods'] === null));
+            $rest = max(0, $ppw - $fixed);
+            foreach ($free as $k => $i) $who[$i]['periods'] = intdiv($rest, count($free)) + ($k < $rest % count($free) ? 1 : 0);
+            $sum = array_sum(array_column($who, 'periods'));
+            if ($sum !== $ppw) $diag[] = ['level' => 'warning', 'msg' => t(':s in :c has :n periods a week, but its teachers’ shares add up to :m.', ['s' => $row['subject_name'], 'c' => $row['class_name'], 'n' => $ppw, 'm' => $sum])];
+        } else $who[0]['periods'] = $ppw;
+        $doubles = (int)$row['double_periods'];
+        $stream = (int)$row['split_streams'] === 1 ? ($row['stream'] ?: 'general') : 'general';
+        if ($stream !== 'general') $phpOnly = true;
+        foreach ($who as $w) {
+            if ($w['periods'] <= 0) continue;
+            $d = min($doubles, intdiv($w['periods'], 2));
+            $doubles -= $d;
+            $lessons[] = ['class' => (int)$row['class_id'], 'subject' => (int)$row['subject_id'], 'teacher' => $w['teacher'], 'ppw' => $w['periods'], 'doubles' => $d, 'room_type' => $row['room_type'] ?: 'classroom', 'stream' => $stream,
+                'label' => $row['class_name'] . ' · ' . $row['subject_name'] . ($w['part'] !== '' ? ' (' . $w['part'] . ')' : '')];
+        }
+    }
+    $classDays = [];
+    foreach ($classes as $c) {
+        $cd = $schoolDays;
+        if ((int)($c['saturday'] ?? 0) === 1 && !in_array(6, $cd, true)) { $cd[] = 6; $phpOnly = true; }
+        sort($cd);
+        $classDays[(int)$c['id']] = $cd;
     }
     return [
-        'days' => $days,
+        'days' => $allDays,
+        'school_days' => $schoolDays,   // Saturday for Saturday classes only is an extra (half) day
+        'php_only' => $phpOnly,   // streams, Saturday classes and shared subjects need the built-in solver
         'periods' => array_map(fn($p) => ['id' => (int)$p['id'], 'name' => $p['name'], 'start' => $p['start_time']], $periods),
         'adjacent' => $adj,
-        'classes' => array_map(fn($c) => ['id' => (int)$c['id'], 'name' => $c['name'], 'home_room' => $c['home_room_id'] ? (int)$c['home_room_id'] : null, 'size' => (int)$c['size']], $classes),
+        'classes' => array_map(fn($c) => ['id' => (int)$c['id'], 'name' => $c['name'], 'home_room' => $c['home_room_id'] ? (int)$c['home_room_id'] : null, 'size' => (int)$c['size'], 'days' => $classDays[(int)$c['id']], 'split' => (int)($c['split_streams'] ?? 0) === 1], $classes),
         'rooms' => array_map(fn($r) => ['id' => (int)$r['id'], 'name' => $r['name'], 'type' => $r['room_type'], 'capacity' => (int)$r['capacity']], $rooms),
         'teachers' => $teachers,
         'lessons' => $lessons,
@@ -99,13 +162,17 @@ function tt_precheck(array $P): array
     $byClass = [];
     $byTeacher = [];
     $names = array_column($P['classes'], 'name', 'id');
+    $cInfo = array_column($P['classes'], null, 'id');
     foreach ($P['lessons'] as $l) {
-        $byClass[$l['class']] = ($byClass[$l['class']] ?? 0) + $l['ppw'];
+        // In a class split into streams, arts and science lessons share slots: count the busiest stream, not the sum
+        $byClass[$l['class']][$l['stream'] ?? 'general'] = ($byClass[$l['class']][$l['stream'] ?? 'general'] ?? 0) + $l['ppw'];
         $byTeacher[$l['teacher']] = ($byTeacher[$l['teacher']] ?? 0) + $l['ppw'];
         if ($l['doubles'] * 2 > $l['ppw']) $diag[] = ['level' => 'error', 'msg' => t(':l asks for more double periods than weekly periods.', ['l' => $l['label']])];
     }
-    foreach ($byClass as $c => $n) {
-        if ($n > $nSlots) $diag[] = ['level' => 'error', 'msg' => t('Class :c needs :n periods but only :s teaching slots exist per week.', ['c' => $names[$c] ?? $c, 'n' => $n, 's' => $nSlots])];
+    foreach ($byClass as $c => $streams) {
+        $n = ($streams['general'] ?? 0) + max(0, ...array_values(array_diff_key($streams, ['general' => 1])) ?: [0]);
+        $slots = count($cInfo[$c]['days'] ?? $P['days']) * count($P['periods']);
+        if ($n > $slots) $diag[] = ['level' => 'error', 'msg' => t('Class :c needs :n periods but only :s teaching slots exist per week.', ['c' => $names[$c] ?? $c, 'n' => $n, 's' => $slots])];
     }
     foreach ($byTeacher as $t => $n) {
         $info = $P['teachers'][$t] ?? null;
@@ -145,26 +212,35 @@ function tt_solve_php(array $P, int $nodeLimit = 4000): array
     $morningCut = 0;
     foreach ($P['periods'] as $i => $p) if ($p['start'] < '12:00:00') $morningCut = $i + 1;
 
-    $S = ['cb' => [], 'tb' => [], 'rb' => [], 'tdc' => [], 'sdc' => []];
+    // cb = what occupies each class slot, by stream: a general lesson takes the whole class ('general'); in a class
+    // split into streams, an arts lesson and a science lesson can run at the same time (one per stream).
+    // tcd = periods of a teacher in one class on one day (never a whole day in the same class).
+    $S = ['cb' => [], 'tb' => [], 'rb' => [], 'tdc' => [], 'sdc' => [], 'tcd' => []];
     $entries = [];
     $place = function (array $u, int $d, int $pi, ?int $room) use (&$S, &$entries) {
+        $st = $u['stream'] ?? 'general';
         for ($k = 0; $k < $u['len']; $k++) {
-            $S['cb'][$u['class']][$d][$pi + $k] = true;
+            $S['cb'][$u['class']][$d][$pi + $k][$st] = true;
             $S['tb'][$u['teacher']][$d][$pi + $k] = true;
             if ($room) $S['rb'][$room][$d][$pi + $k] = true;
-            $entries[] = ['class' => $u['class'], 'subject' => $u['subject'], 'teacher' => $u['teacher'], 'room' => $room, 'day' => $d, 'pi' => $pi + $k, 'locked' => !empty($u['locked'])];
+            $entries[] = ['class' => $u['class'], 'subject' => $u['subject'], 'teacher' => $u['teacher'], 'room' => $room, 'day' => $d, 'pi' => $pi + $k, 'locked' => !empty($u['locked']),
+                '_u' => empty($u['locked']) && $u['len'] === 1 ? $u : null];   // single lessons may be moved by the repair pass
         }
         $S['tdc'][$u['teacher']][$d] = ($S['tdc'][$u['teacher']][$d] ?? 0) + $u['len'];
         $S['sdc'][$u['class']][$u['subject']][$d] = ($S['sdc'][$u['class']][$u['subject']][$d] ?? 0) + $u['len'];
+        $S['tcd'][$u['teacher']][$u['class']][$d] = ($S['tcd'][$u['teacher']][$u['class']][$d] ?? 0) + $u['len'];
     };
     $unplace = function (array $u, int $d, int $pi, ?int $room) use (&$S, &$entries) {
+        $st = $u['stream'] ?? 'general';
         for ($k = 0; $k < $u['len']; $k++) {
-            unset($S['cb'][$u['class']][$d][$pi + $k], $S['tb'][$u['teacher']][$d][$pi + $k]);
+            unset($S['cb'][$u['class']][$d][$pi + $k][$st], $S['tb'][$u['teacher']][$d][$pi + $k]);
+            if (empty($S['cb'][$u['class']][$d][$pi + $k])) unset($S['cb'][$u['class']][$d][$pi + $k]);
             if ($room) unset($S['rb'][$room][$d][$pi + $k]);
             array_pop($entries);
         }
         $S['tdc'][$u['teacher']][$d] -= $u['len'];
         $S['sdc'][$u['class']][$u['subject']][$d] -= $u['len'];
+        $S['tcd'][$u['teacher']][$u['class']][$d] -= $u['len'];
     };
     // Locked entries first (SMS-FR-035)
     $lockedCount = [];
@@ -180,12 +256,36 @@ function tt_solve_php(array $P, int $nodeLimit = 4000): array
     // Lesson units
     $units = [];
     $maxPerDay = [];
+    $classDays = [];
+    foreach ($P['classes'] as $c) $classDays[$c['id']] = $c['days'] ?? $days;
+    $tcCap = [];   // most periods a teacher spends with one class in a day
+    $tWeek = [];   // a teacher's periods per week
+    $tNeedDays = [];
     foreach ($P['lessons'] as $l) {
+        $cd = count($classDays[$l['class']] ?? $days);
         $need = $l['ppw'] - ($lockedCount[$l['class'] . ':' . $l['subject']] ?? 0);
-        $maxPerDay[$l['class'] . ':' . $l['subject']] = max(2, (int)ceil($l['ppw'] / max(1, count($days))));
+        $maxPerDay[$l['class'] . ':' . $l['subject']] = max(2, (int)ceil($l['ppw'] / max(1, $cd)));
         $doubles = min($l['doubles'], intdiv(max(0, $need), 2));
         for ($i = 0; $i < $doubles; $i++) $units[] = $l + ['len' => 2];
         for ($i = 0; $i < $need - 2 * $doubles; $i++) $units[] = $l + ['len' => 1];
+        $tcCap[$l['teacher']][$l['class']] = ($tcCap[$l['teacher']][$l['class']] ?? 0) + $l['ppw'];
+        $tWeek[$l['teacher']] = ($tWeek[$l['teacher']] ?? 0) + $l['ppw'];
+        // days a lesson needs at least, given at most maxPerDay periods of it a day
+        $tNeedDays[$l['teacher']] = max($tNeedDays[$l['teacher']] ?? 1, (int)ceil($l['ppw'] / $maxPerDay[$l['class'] . ':' . $l['subject']]));
+    }
+    foreach ($tcCap as $tid => $byClass) foreach ($byClass as $cid => $n) $tcCap[$tid][$cid] = max(2, (int)ceil($n / max(1, count($classDays[$cid] ?? $days))));
+    // A teacher with many periods comes on fewer days and teaches a full day each time (at least TT_MIN_DAY periods),
+    // instead of two periods and going home. A teacher with few periods may come for just one or two.
+    $tMaxDays = [];
+    // Saturday for the Saturday classes alone (Form 5, Upper Sixth) is a half day: two periods are fine there,
+    // and it does not use up one of a busy teacher's weekdays.
+    $extraDay = array_fill_keys(array_diff($days, $P['school_days'] ?? $days), true);
+    $minDay = fn(int $d) => isset($extraDay[$d]) ? 2 : TT_MIN_DAY;
+    foreach ($tWeek as $tid => $n) {
+        if ($n < TT_BIG_LOAD) continue;
+        $avail = 0;
+        foreach ($days as $d) for ($pi = 0; $pi < $nP; $pi++) if (empty($unavail[$tid][$d][$pi])) { $avail++; break; }
+        $tMaxDays[$tid] = min(max(1, $avail), max($tNeedDays[$tid] ?? 1, intdiv($n, TT_MIN_DAY), (int)ceil($n / max(1, $P['teachers'][$tid]['max_day'] ?? 6))));
     }
     // Most-constrained first: doubles, then busiest teachers, then busiest classes
     $tLoad = [];
@@ -214,28 +314,61 @@ function tt_solve_php(array $P, int $nodeLimit = 4000): array
             return true;
         };
         $home = $classInfo[$u['class']]['home_room'] ?? null;
-        if ($type === 'classroom' && $home) return $free($home) ? $home : false;
+        if ($type === 'classroom' && $home) {
+            if ($free($home)) return $home;
+            // a stream lesson running beside another stream of the same class moves to another free classroom
+            if (($u['stream'] ?? 'general') === 'general') return false;
+            foreach ($roomsByType['classroom'] ?? [] as $r) if ($r['id'] !== $home && $free($r['id'])) return $r['id'];
+            return null;
+        }
         $cands = $roomsByType[$type] ?? ($type === 'classroom' ? [] : []);
         if (!$cands) return null; // no rooms of that type: unconstrained
         $size = $classInfo[$u['class']]['size'] ?? 0;
         foreach ($cands as $r) if ($r['capacity'] >= $size && $free($r['id'])) return $r['id'];
         return false;
     };
-    $feasible = function (array $u, int $d, int $pi) use (&$S, $nP, $adj, $unavail, $P, $maxPerDay) {
+    $strictDays = true;   // relaxed only in the last-resort pass, so a lesson is never lost to the full-day rule alone
+    $feasible = function (array $u, int $d, int $pi) use (&$S, &$strictDays, $nP, $adj, $unavail, $P, $maxPerDay, $classDays, $days, $tcCap, $tMaxDays, $extraDay) {
+        if (!in_array($d, $classDays[$u['class']] ?? $days, true)) return false;           // e.g. no Saturday for this class
         if ($u['len'] === 2 && (empty($adj[$pi]) || $pi + 1 >= $nP)) return false;
-        $tmax = $P['teachers'][$u['teacher']]['max_day'] ?? 6;
-        if (($S['tdc'][$u['teacher']][$d] ?? 0) + $u['len'] > $tmax) return false;
+        $t = $u['teacher'];
+        $tmax = $P['teachers'][$t]['max_day'] ?? 6;
+        if (($S['tdc'][$t][$d] ?? 0) + $u['len'] > $tmax) return false;
         if (($S['sdc'][$u['class']][$u['subject']][$d] ?? 0) + $u['len'] > $maxPerDay[$u['class'] . ':' . $u['subject']]) return false;
+        if (($S['tcd'][$t][$u['class']][$d] ?? 0) + $u['len'] > ($tcCap[$t][$u['class']] ?? 2)) return false;   // not all day in one class
+        if ($strictDays && isset($tMaxDays[$t]) && !isset($extraDay[$d]) && empty($S['tdc'][$t][$d]) && count(array_filter(array_diff_key($S['tdc'][$t] ?? [], $extraDay))) >= $tMaxDays[$t]) return false;
+        $st = $u['stream'] ?? 'general';
         for ($k = 0; $k < $u['len']; $k++) {
-            if (!empty($S['cb'][$u['class']][$d][$pi + $k])) return false;
-            if (!empty($S['tb'][$u['teacher']][$d][$pi + $k])) return false;
-            if (!empty($unavail[$u['teacher']][$d][$pi + $k])) return false;
+            $occ = $S['cb'][$u['class']][$d][$pi + $k] ?? [];
+            if ($occ && ($st === 'general' || isset($occ['general']) || isset($occ[$st]))) return false;
+            if (!empty($S['tb'][$t][$d][$pi + $k])) return false;
+            if (!empty($unavail[$t][$d][$pi + $k])) return false;
         }
         return true;
     };
-    $score = function (array $u, int $d, int $pi) use (&$S, $preferMorning, $morningCut) {
+    // A class's fair share of lessons a day: its weekly slots (general + busiest stream) over its days
+    $classTarget = [];
+    $need = [];
+    foreach ($P['lessons'] as $l) $need[$l['class']][$l['stream'] ?? 'general'] = ($need[$l['class']][$l['stream'] ?? 'general'] ?? 0) + $l['ppw'];
+    foreach ($need as $cid => $st) {
+        $slots = ($st['general'] ?? 0) + max([0, ...array_values(array_diff_key($st, ['general' => 1]))]);
+        $classTarget[$cid] = (int) ceil($slots / max(1, count($classDays[$cid] ?? $days)));
+    }
+    $score = function (array $u, int $d, int $pi) use (&$S, $preferMorning, $morningCut, $tMaxDays, $classTarget, $minDay, $pickRoom) {
+        $t = $u['teacher'];
         $s = ($S['sdc'][$u['class']][$u['subject']][$d] ?? 0) * 20;          // spread a subject across the week
-        $s += ($S['tdc'][$u['teacher']][$d] ?? 0) * 2;                       // balance teacher workload
+        $today = $S['tdc'][$t][$d] ?? 0;
+        if (isset($tMaxDays[$t])) $s += $today === 0 ? 6 : ($today < $minDay($d) ? -8 : $today);   // full days for busy teachers
+        else $s += $today * 2;                                                // balance a light teacher's workload
+        // streams: an arts lesson goes where a science lesson of the same class is already running, and vice versa
+        if (($u['stream'] ?? 'general') !== 'general') {
+            $s += !empty($S['cb'][$u['class']][$d][$pi]) ? -14 : 3;
+            if (($u['room_type'] ?? 'classroom') === 'classroom' && $pickRoom($u, $d, $pi) === null) $s += 12;   // no second classroom free then
+        }
+        // spread a class evenly over all its days (Saturday too, for classes that have it)
+        $cn = count($S['cb'][$u['class']][$d] ?? []);
+        $tg = $classTarget[$u['class']] ?? 99;
+        $s += max(0, $cn + $u['len'] - $tg) * 10 - max(0, $tg - $cn) * 2;
         if (isset($preferMorning[$u['subject']]) && $pi >= $morningCut) $s += 8 * $preferMorning[$u['subject']];
         // reduce teacher gaps: prefer slots adjacent to the teacher's other lessons that day
         $tb = $S['tb'][$u['teacher']][$d] ?? [];
@@ -258,7 +391,7 @@ function tt_solve_php(array $P, int $nodeLimit = 4000): array
         $best = null; $bestC = null; $seen = [];
         foreach ($remaining as $idx) {
             $u = $units[$idx];
-            $sig = $u['class'] . ':' . $u['subject'] . ':' . $u['len'];
+            $sig = $u['class'] . ':' . $u['subject'] . ':' . $u['teacher'] . ':' . $u['len'];
             if (isset($seen[$sig])) continue; // identical units share the same domain
             $seen[$sig] = true;
             $c = $candidates($u);
@@ -288,12 +421,18 @@ function tt_solve_php(array $P, int $nodeLimit = 4000): array
     if (!$ok) {
         // Greedy pass: place what fits without ever breaking a hard rule; report the rest.
         $entries = [];
-        $S = ['cb' => [], 'tb' => [], 'rb' => [], 'tdc' => [], 'sdc' => []];
+        $S = ['cb' => [], 'tb' => [], 'rb' => [], 'tdc' => [], 'sdc' => [], 'tcd' => []];
         foreach ($P['locked'] as $l) $place(['class' => $l['class'], 'subject' => $l['subject'], 'teacher' => $l['teacher'] ?? 0, 'len' => 1, 'locked' => true], $l['day'], $l['pi'], $l['room']);
         foreach ($units as $u) {
             $done = false;
             $cands = [];
             foreach ($days as $d) for ($pi = 0; $pi < $nP; $pi++) if ($feasible($u, $d, $pi)) $cands[] = [$score($u, $d, $pi), $d, $pi];
+            if (!$cands && isset($tMaxDays[$u['teacher']])) {
+                // last resort: allow one more day for this teacher rather than leave the lesson out
+                $strictDays = false;
+                foreach ($days as $d) for ($pi = 0; $pi < $nP; $pi++) if ($feasible($u, $d, $pi)) $cands[] = [$score($u, $d, $pi), $d, $pi];
+                $strictDays = true;
+            }
             usort($cands, fn($a, $b) => $a[0] <=> $b[0]);
             foreach ($cands as [, $d, $pi]) {
                 $room = $pickRoom($u, $d, $pi);
@@ -316,6 +455,73 @@ function tt_solve_php(array $P, int $nodeLimit = 4000): array
     if ($hardErrors > 0 && $status === 'ok' && array_filter($diag, fn($x) => $x['level'] === 'error' && !str_contains($x['msg'], 'locked'))) {
         // Missing assignments etc. mean the curriculum is not fully scheduled
         $status = 'infeasible';
+    }
+    // Repair: a busy teacher left with a short day (fewer than TT_MIN_DAY periods) either loses that day — its lessons
+    // move to days they already teach — or gets lessons moved in from their fullest days. Only single, unlocked
+    // lessons move, and every move passes the same hard rules as the search.
+    $take = function (int $k) use (&$S, &$entries) {
+        $e = $entries[$k];
+        $u = $e['_u'];
+        $d = $e['day']; $pi = $e['pi'];
+        unset($S['cb'][$u['class']][$d][$pi][$u['stream'] ?? 'general'], $S['tb'][$u['teacher']][$d][$pi]);
+        if (empty($S['cb'][$u['class']][$d][$pi])) unset($S['cb'][$u['class']][$d][$pi]);
+        if ($e['room']) unset($S['rb'][$e['room']][$d][$pi]);
+        $S['tdc'][$u['teacher']][$d]--;
+        $S['sdc'][$u['class']][$u['subject']][$d]--;
+        $S['tcd'][$u['teacher']][$u['class']][$d]--;
+        unset($entries[$k]);
+        return $e;
+    };
+    $put = function (array $u, array $toDays) use (&$entries, $nP, $feasible, $pickRoom, $score, $place) {
+        $best = null;
+        foreach ($toDays as $d) for ($pi = 0; $pi < $nP; $pi++) {
+            if (!$feasible($u, $d, $pi) || ($room = $pickRoom($u, $d, $pi)) === false) continue;
+            $sc = $score($u, $d, $pi);
+            if ($best === null || $sc < $best[0]) $best = [$sc, $d, $pi, $room];
+        }
+        if (!$best) return null;
+        $place($u, $best[1], $best[2], $best[3]);
+        return array_key_last($entries);
+    };
+    $mine = function (int $tid, int $d) use (&$entries) { return array_keys(array_filter($entries, fn($e) => $e['teacher'] === $tid && $e['day'] === $d)); };
+    foreach ($tMaxDays as $tid => $_) {
+        foreach ($days as $d) {
+            $n = $S['tdc'][$tid][$d] ?? 0;
+            if ($n <= 0 || $n >= $minDay($d)) continue;
+            $others = array_values(array_filter($days, fn($x) => $x !== $d && ($S['tdc'][$tid][$x] ?? 0) > 0));
+            $ks = $mine($tid, $d);
+            // 1) give up the short day: move all its lessons to the teacher's other days
+            if ($others && !array_filter($ks, fn($k) => $entries[$k]['_u'] === null)) {
+                $moved = []; $old = [];
+                foreach ($ks as $k) $old[] = $take($k);
+                $okAll = true;
+                foreach ($old as $e) { $nk = $put($e['_u'], $others); if ($nk === null) { $okAll = false; break; } $moved[] = $nk; }
+                if ($okAll) continue;
+                foreach ($moved as $nk) $take($nk);
+                foreach ($old as $e) $place($e['_u'], $e['day'], $e['pi'], $e['room']);
+            }
+            // 2) fill it up from days that have more than enough
+            foreach ($others as $x) {
+                foreach ($mine($tid, $x) as $k) {
+                    if (($S['tdc'][$tid][$d] ?? 0) >= $minDay($d)) break 2;
+                    if (($S['tdc'][$tid][$x] ?? 0) <= $minDay($x)) break;
+                    if ($entries[$k]['_u'] === null) continue;
+                    $e = $take($k);
+                    if ($put($e['_u'], [$d]) === null) $place($e['_u'], $e['day'], $e['pi'], $e['room']);
+                }
+            }
+        }
+    }
+    $entries = array_values(array_map(function ($e) { unset($e['_u']); return $e; }, $entries));
+    // Report in plain words what the rules could not fully achieve
+    foreach ($P['classes'] as $c) {
+        if (empty($c['split'])) continue;
+        $alone = [];
+        foreach ($S['cb'][$c['id']] ?? [] as $byP) foreach ($byP as $occ) if (count($occ) === 1 && !isset($occ['general'])) { $st = array_key_first($occ); $alone[$st] = ($alone[$st] ?? 0) + 1; }
+        foreach ($alone as $st => $n) $diag[] = ['level' => 'warning', 'msg' => t(':c: :n :s period(s) have no lesson of another stream at the same time, so those students are free then.', ['c' => $c['name'], 'n' => $n, 's' => tt_stream_name($st)])];
+    }
+    foreach ($tMaxDays as $tid => $_) {
+        foreach ($S['tdc'][$tid] ?? [] as $d => $n) if ($n > 0 && $n < $minDay((int)$d)) $diag[] = ['level' => 'warning', 'msg' => t(':t teaches only :n period(s) on :d.', ['t' => $P['teachers'][$tid]['name'] ?? $tid, 'n' => $n, 'd' => day_name((int)$d)])];
     }
     // Soft score: teacher gaps
     $gaps = 0;
@@ -353,11 +559,23 @@ function tt_conflicts(int $versionId): array
     $out = [];
     $checks = [
         'teacher' => 'SELECT day, period_id, teacher_id AS k, GROUP_CONCAT(id) ids, COUNT(*) n FROM timetable_entries WHERE version_id=? AND teacher_id IS NOT NULL GROUP BY day, period_id, teacher_id HAVING n>1',
-        'class' => 'SELECT day, period_id, class_id AS k, GROUP_CONCAT(id) ids, COUNT(*) n FROM timetable_entries WHERE version_id=? GROUP BY day, period_id, class_id HAVING n>1',
         'room' => 'SELECT day, period_id, room_id AS k, GROUP_CONCAT(id) ids, COUNT(*) n FROM timetable_entries WHERE version_id=? AND room_id IS NOT NULL GROUP BY day, period_id, room_id HAVING n>1',
     ];
     foreach ($checks as $type => $sql) {
         foreach (all($sql, [$versionId]) as $r) $out[] = ['type' => $type, 'day' => (int)$r['day'], 'period_id' => (int)$r['period_id'], 'key' => (int)$r['k'], 'entry_ids' => array_map('intval', explode(',', $r['ids']))];
+    }
+    // A class has one lesson at a time — except a class split into streams, where one lesson per stream
+    // (arts beside science, say) may run together; a general lesson always needs the whole class.
+    $slots = [];
+    foreach (all('SELECT e.id, e.day, e.period_id, e.class_id, s.stream, c.split_streams FROM timetable_entries e JOIN subjects s ON s.id=e.subject_id JOIN classes c ON c.id=e.class_id WHERE e.version_id=?', [$versionId]) as $r) {
+        $slots[$r['class_id'] . ':' . $r['day'] . ':' . $r['period_id']][] = $r;
+    }
+    foreach ($slots as $list) {
+        if (count($list) < 2) continue;
+        $streams = array_map(fn($r) => (int)$r['split_streams'] === 1 ? ($r['stream'] ?: 'general') : 'general', $list);
+        if (in_array('general', $streams, true) || count(array_unique($streams)) < count($streams)) {
+            $out[] = ['type' => 'class', 'day' => (int)$list[0]['day'], 'period_id' => (int)$list[0]['period_id'], 'key' => (int)$list[0]['class_id'], 'entry_ids' => array_map(fn($r) => (int)$r['id'], $list)];
+        }
     }
     foreach (all('SELECT e.id, e.day, e.period_id, e.teacher_id FROM timetable_entries e JOIN teacher_unavailability u ON u.teacher_id=e.teacher_id AND u.day=e.day AND u.period_id=e.period_id WHERE e.version_id=?', [$versionId]) as $r) {
         $out[] = ['type' => 'unavailable', 'day' => (int)$r['day'], 'period_id' => (int)$r['period_id'], 'key' => (int)$r['teacher_id'], 'entry_ids' => [(int)$r['id']]];

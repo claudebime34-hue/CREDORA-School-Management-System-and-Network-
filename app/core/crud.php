@@ -33,19 +33,20 @@ function crud_post(array $c): void
         $v = $_POST[$name] ?? null;
         if ($type === 'checkbox') { $data[$name] = $v ? 1 : 0; continue; }
         $v = is_string($v) ? trim($v) : $v;
+        $bad = function (string $msg) use (&$errors, $name) { $errors[] = $msg; $GLOBALS['_field_errors'][$name] = $msg; };
         if (($v === '' || $v === null)) {
-            if (!empty($f['required'])) $errors[] = t(':f is required.', ['f' => t($f['label'])]);
+            if (!empty($f['required'])) $bad(t(':f is required.', ['f' => t($f['label'])]));
             $data[$name] = $f['default'] ?? null;
             continue;
         }
-        if ($type === 'number' && !is_numeric($v)) { $errors[] = t(':f must be a number.', ['f' => t($f['label'])]); continue; }
-        if ($type === 'number' && isset($f['min']) && $v < $f['min']) $errors[] = t(':f must be at least :m.', ['f' => t($f['label']), 'm' => $f['min']]);
-        if ($type === 'number' && isset($f['max']) && $v > $f['max']) $errors[] = t(':f must be at most :m.', ['f' => t($f['label']), 'm' => $f['max']]);
-        if ($type === 'email' && !filter_var($v, FILTER_VALIDATE_EMAIL)) $errors[] = t(':f is not a valid email.', ['f' => t($f['label'])]);
-        if ($type === 'date' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $v)) $errors[] = t(':f is not a valid date.', ['f' => t($f['label'])]);
+        if ($type === 'number' && !is_numeric($v)) { $bad(t(':f must be a number.', ['f' => t($f['label'])])); continue; }
+        if ($type === 'number' && isset($f['min']) && $v < $f['min']) $bad(t(':f must be at least :m.', ['f' => t($f['label']), 'm' => $f['min']]));
+        if ($type === 'number' && isset($f['max']) && $v > $f['max']) $bad(t(':f must be at most :m.', ['f' => t($f['label']), 'm' => $f['max']]));
+        if ($type === 'email' && !filter_var($v, FILTER_VALIDATE_EMAIL)) $bad(t(':f is not a valid email.', ['f' => t($f['label'])]));
+        if ($type === 'date' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $v)) $bad(t(':f is not a valid date.', ['f' => t($f['label'])]));
         if ($type === 'select') {
             $opts = crud_options($f);
-            if (!array_key_exists($v, $opts)) { $errors[] = t(':f has an invalid value.', ['f' => t($f['label'])]); continue; }
+            if (!array_key_exists($v, $opts)) { $bad(t(':f has an invalid value.', ['f' => t($f['label'])])); continue; }
         }
         $data[$name] = is_string($v) ? mb_substr($v, 0, $f['maxlen'] ?? 5000) : $v;
     }

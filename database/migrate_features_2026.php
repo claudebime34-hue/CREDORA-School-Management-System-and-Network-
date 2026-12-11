@@ -178,6 +178,33 @@ $add('users', 'ussd_pin', 'VARCHAR(255) NULL');
 $add('users', 'ussd_fails', 'TINYINT NOT NULL DEFAULT 0');
 $add('users', 'ussd_locked_until', 'DATETIME NULL');
 
+// ---- Timetable realism: subject streams, streamed classes, Saturday classes, shared subjects
+// Each sensible default is applied once, when its column is created, so a school's own later choices are never overwritten.
+$fresh = fn(string $t, string $c) => !in_array($c, $cols($t), true);
+if ($fresh('subjects', 'stream')) {
+    $add('subjects', 'stream', "ENUM('general','arts','science','commercial','technical') NOT NULL DEFAULT 'general'");
+    $byName = [
+        'science' => ['biology', 'chemistry', 'physics', 'further mathematics', 'further maths', 'computer science', 'human biology', 'geology', 'biologie', 'chimie', 'physique', 'svt', 'informatique'],
+        'arts' => ['literature in english', 'literature', 'history', 'geography', 'philosophy', 'religious studies', 'french literature', 'histoire', 'geographie', 'philosophie', 'litterature'],
+        'commercial' => ['accounting', 'commerce', 'economics', 'business studies', 'book keeping', 'marketing', 'comptabilite', 'economie'],
+        'technical' => ['technical drawing', 'woodwork', 'metalwork', 'electricity', 'building construction', 'food and nutrition', 'dessin technique'],
+    ];
+    foreach ($byName as $stream => $names) q('UPDATE subjects SET stream=? WHERE LOWER(name) IN (' . implode(',', array_fill(0, count($names), '?')) . ')', array_merge([$stream], $names));
+}
+if ($fresh('classes', 'split_streams')) {
+    // Students choose arts, science (or commercial/technical) subjects from Form 4: those lessons run side by side
+    $add('classes', 'split_streams', 'TINYINT(1) NOT NULL DEFAULT 0');
+    q("UPDATE classes c LEFT JOIN levels l ON l.id=c.level_id SET c.split_streams=1 WHERE (l.name IN ('Form 4','Form 5') OR c.name LIKE 'Form 4%' OR c.name LIKE 'Form 5%') AND (c.stream IS NULL OR c.stream='')");
+}
+if ($fresh('classes', 'saturday')) {
+    // Examination classes (Form 5, Upper Sixth) also have lessons on Saturday
+    $add('classes', 'saturday', 'TINYINT(1) NOT NULL DEFAULT 0');
+    q("UPDATE classes c LEFT JOIN levels l ON l.id=c.level_id SET c.saturday=1 WHERE l.name IN ('Form 5','Upper Sixth') OR c.name LIKE 'Form 5%' OR c.name LIKE 'Upper Sixth%' OR c.name LIKE 'Upper 6%' OR c.name LIKE 'U6%' OR c.name LIKE 'Terminale%'");
+}
+// Several teachers may share one subject in one class, each with their own number of periods and part
+$add('teacher_assignments', 'periods', 'INT NULL');
+$add('teacher_assignments', 'part', 'VARCHAR(80) NULL');
+
 }
 }
 

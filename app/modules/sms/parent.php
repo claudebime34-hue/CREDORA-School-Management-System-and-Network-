@@ -110,17 +110,22 @@ if ($a === 'timetable') {
     $v = one("SELECT * FROM timetable_versions WHERE school_id=? AND status='published' ORDER BY published_at DESC LIMIT 1", [$sid]);
     if (!$v || !$st['class_id']) echo empty_state(t('No timetable has been published yet.'), 'calendar');
     else {
-        $days = tt_days($sid);
+        $days = tt_class_days((int)$st['class_id']);   // Monday–Saturday for classes with Saturday lessons
         $periods = all('SELECT * FROM periods WHERE school_id=? ORDER BY sort', [$sid]);
         $map = [];
-        foreach (all('SELECT e.*, s.name sname, u.name tname, r.name rname FROM timetable_entries e JOIN subjects s ON s.id=e.subject_id LEFT JOIN users u ON u.id=e.teacher_id LEFT JOIN rooms r ON r.id=e.room_id WHERE e.version_id=? AND e.class_id=?', [$v['id'], $st['class_id']]) as $en) $map[$en['day']][$en['period_id']] = $en;
+        // several lessons can share a slot in a class split into streams (arts beside science): keep them all
+        foreach (all('SELECT e.*, s.name sname, s.stream, c.split_streams, u.name tname, r.name rname FROM timetable_entries e JOIN subjects s ON s.id=e.subject_id JOIN classes c ON c.id=e.class_id LEFT JOIN users u ON u.id=e.teacher_id LEFT JOIN rooms r ON r.id=e.room_id WHERE e.version_id=? AND e.class_id=?', [$v['id'], $st['class_id']]) as $en) $map[$en['day']][$en['period_id']][] = $en;
         echo '<div class="card shadow-sm"><div class="card-body table-responsive"><table class="table table-bordered tt-grid"><thead><tr><th></th>';
         foreach ($days as $d) echo '<th>' . e(day_name($d)) . '</th>';
         echo '</tr></thead><tbody>';
         foreach ($periods as $p) {
             if ($p['is_break']) { echo '<tr class="tt-break"><td colspan="' . (count($days) + 1) . '">' . e($p['name']) . '</td></tr>'; continue; }
             echo '<tr><th class="small">' . e(substr($p['start_time'], 0, 5)) . '</th>';
-            foreach ($days as $d) { $en = $map[$d][$p['id']] ?? null; echo '<td>' . ($en ? '<div class="tt-cell"><strong>' . e($en['sname']) . '</strong><br>' . e($en['tname']) . '</div>' : '') . '</td>'; }
+            foreach ($days as $d) {
+                echo '<td>';
+                foreach ($map[$d][$p['id']] ?? [] as $en) echo '<div class="tt-cell"><strong>' . e($en['sname']) . '</strong>' . ((int)$en['split_streams'] === 1 && $en['stream'] !== 'general' ? ' <span class="tt-stream">' . e(tt_stream_name($en['stream'])) . '</span>' : '') . '<br>' . e($en['tname']) . '</div>';
+                echo '</td>';
+            }
             echo '</tr>';
         }
         echo '</tbody></table></div></div>';

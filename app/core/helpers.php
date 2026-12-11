@@ -35,8 +35,27 @@ function asset(string $p): string
 
 function redirect(string $to): never
 {
+    // A form that failed: keep what was typed (never passwords or codes) and which fields were wrong,
+    // so the page that comes back refills the form and points at the mistakes instead of starting over.
+    if (is_post() && !empty($GLOBALS['_post_failed'])) {
+        $clean = function ($v, $k = '') use (&$clean) {
+            if (preg_match('/pass|_csrf|token|secret|pin|otp|code$/i', (string)$k)) return null;
+            if (is_array($v)) { $o = []; foreach (array_slice($v, 0, 200, true) as $kk => $vv) { $c = $clean($vv, $kk); if ($c !== null) $o[$kk] = $c; } return $o; }
+            return mb_substr((string)$v, 0, 5000);
+        };
+        $data = [];
+        foreach ($_POST as $k => $v) { $c = $clean($v, $k); if ($c !== null) $data[$k] = $c; }
+        $_SESSION['_old_form'] = ['data' => $data, 'fields' => $GLOBALS['_field_errors'] ?? [], 'action' => (string)($_SERVER['REQUEST_URI'] ?? ''), 'at' => time()];
+    }
     header('Location: ' . $to);
     exit;
+}
+
+/** Mark one form field as wrong; the form comes back filled in, with this message under the field. */
+function field_error(string $name, string $msg): void
+{
+    $GLOBALS['_field_errors'][$name] = $msg;
+    flash('error', $msg);
 }
 
 function back(): never
@@ -84,6 +103,7 @@ function action(): string
 
 function flash(string $type, string $msg): void
 {
+    if ($type === 'error') $GLOBALS['_post_failed'] = true;
     $_SESSION['_flash'][] = [$type, $msg];
 }
 

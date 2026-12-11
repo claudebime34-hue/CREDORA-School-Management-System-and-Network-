@@ -68,7 +68,7 @@ function tt_sheet_template(int $sid): string
     foreach (all("SELECT u.id, u.name, (SELECT GROUP_CONCAT(DISTINCT s.name ORDER BY s.name SEPARATOR ', ') FROM teacher_assignments ta JOIN subjects s ON s.id=ta.subject_id WHERE ta.teacher_id=u.id AND ta.school_id=? AND (ta.end_date IS NULL OR ta.end_date>=CURDATE())) subj FROM users u JOIN user_roles r ON r.user_id=u.id AND r.role='teacher' WHERE u.school_id=? AND u.status='active' ORDER BY u.name", [$sid, $sid]) as $t) {
         $rows[] = [$t['name'], $t['subj'] ?? '', '', '', '', '', ''];
     }
-    $days = implode(', ', array_map(fn($d) => day_name($d), tt_days($sid)));
+    $days = implode(', ', array_map(fn($d) => day_name($d), tt_all_days($sid)));
     $help = [[t('How to fill this sheet')], [''],
         [t('1. One line per teacher. Keep the names as they are; add a line for a teacher who is missing (they must also exist in Staff).')],
         [t('2. Subjects: every subject the teacher teaches, separated by commas, for example: Mathematics, Physics, Chemistry.')],
@@ -116,7 +116,7 @@ function tt_sheet_parse(array $rows, int $sid): array
         }
     }
     if ($h < 0) $h = 0; // no recognisable header: assume the template's column order and skip the first row
-    $schoolDays = tt_days($sid);
+    $schoolDays = tt_all_days($sid);
     $teachers = [];
     foreach (all("SELECT u.id, u.name FROM users u JOIN user_roles r ON r.user_id=u.id AND r.role='teacher' WHERE u.school_id=? AND u.status='active'", [$sid]) as $t) $teachers[] = $t + ['key' => tt_name_key($t['name'])];
     $subjects = [];
@@ -235,7 +235,7 @@ function tt_sheet_allocate(array $parsed, int $sid): array
 function tt_sheet_apply(array $parsed, array $plan, int $sid, int $by): array
 {
     $periods = tt_teaching_periods($sid);
-    $days = tt_days($sid);
+    $days = tt_all_days($sid);
     $changed = 0;
     tx(function () use ($parsed, $plan, $sid, $by, $periods, $days, &$changed) {
         foreach ($parsed['teachers'] as $tid => $t) {
@@ -292,7 +292,7 @@ function tt_proposal_options(array $p): array
 function tt_find_options(int $vid, array $u, int $sid): array
 {
     $periods = tt_teaching_periods($sid);
-    $days = tt_days($sid);
+    $days = tt_class_days((int)$u['class']);
     $allP = all('SELECT id, sort FROM periods WHERE school_id=? ORDER BY sort, start_time', [$sid]);
     $pos = array_flip(array_map('intval', array_column($allP, 'id')));
     $busy = ['c' => [], 't' => []];

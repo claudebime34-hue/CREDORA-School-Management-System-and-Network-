@@ -16,7 +16,7 @@ if (is_post()) {
         set_lang(post('language') === 'fr' ? 'fr' : 'en');
         flash('success', t('Preferences saved.'));
     } elseif ($form === 'password') {
-        if (!password_verify((string)post('current'), $me['password_hash'])) { flash('error', t('Current password is incorrect.')); back(); }
+        if (!password_verify((string)post('current'), $me['password_hash'])) { field_error('current', t('Current password is incorrect.')); back(); }
         if ($err = password_ok((string)post('new'))) { flash('error', $err); back(); }
         update('platform_users', ['password_hash' => hash_password((string)post('new')), 'session_epoch' => (int)$me['session_epoch'] + 1], 'id=?', [$uid]);
         $_SESSION['pu_epoch'] = (int)$me['session_epoch'] + 1;
@@ -39,7 +39,7 @@ if (is_post()) {
         else { update('platform_users', ['totp_secret' => null, 'totp_enabled' => 0, 'totp_recovery' => null], 'id=?', [$uid]); audit('connect.2fa_disabled', 'platform_user', $uid); flash('success', t('Two-step sign-in is off.')); }
         redirect(url('connect/settings') . '#tfa');
     } elseif ($form === 'deactivate') {
-        if (!password_verify((string)post('current'), $me['password_hash'])) { flash('error', t('Current password is incorrect.')); back(); }
+        if (!password_verify((string)post('current'), $me['password_hash'])) { field_error('current', t('Current password is incorrect.')); back(); }
         update('platform_users', ['status' => 'suspended'], 'id=?', [$uid]);
         q("UPDATE posts SET status='hidden' WHERE user_id=?", [$uid]);
         audit('connect.account_deactivated', 'platform_user', $uid);

@@ -6,9 +6,9 @@ if (is_post()) {
     $form = post('form');
     if ($form === 'password') {
         demo_block(t('changing passwords'));
-        if (!password_verify((string)post('current'), $u['password_hash'])) { flash('error', t('Current password is incorrect.')); back(); }
+        if (!password_verify((string)post('current'), $u['password_hash'])) { field_error('current', t('Current password is incorrect.')); back(); }
         if ($err = password_ok((string)post('new'))) { flash('error', $err); back(); }
-        if (post('new') !== post('new2')) { flash('error', t('Passwords do not match.')); back(); }
+        if (post('new') !== post('new2')) { field_error('new2', t('Passwords do not match.')); back(); }
         update('users', ['password_hash' => hash_password((string)post('new'))], 'id=?', [$u['id']]);
         bump_epoch((int)$u['id']);
         $_SESSION['sms_epoch'] = (int)$u['session_epoch'] + 1; // keep this session, sign out others

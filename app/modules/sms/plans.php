@@ -47,7 +47,7 @@ if (is_post()) {
         if ($bal <= 0) { flash('error', t('There is no balance to spread.')); back(); }
         $n = max(2, min(6, int_in('n', 3)));
         $first = (string)post('first');
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $first) || $first < date('Y-m-d')) { flash('error', t('Choose a first payment date from today.')); back(); }
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $first) || $first < date('Y-m-d')) { field_error('first', t('Choose a first payment date from today.')); back(); }
         $reason = trim((string)post('reason'));
         if (mb_strlen($reason) < 5) { flash('error', t('Please explain briefly why you need a payment plan.')); back(); }
         $pid = tx(function () use ($sid, $st, $bal, $reason, $n, $first) {

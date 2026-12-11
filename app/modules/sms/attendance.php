@@ -18,7 +18,7 @@ if (is_post() && $a === 'save') {
     if (!can('attendance.take')) abort(403);
     $cls = guard_class_attendance(int_in('class'));
     $date = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)post('date')) ? post('date') : date('Y-m-d');
-    if ($date > date('Y-m-d')) { flash('error', t('You cannot record attendance for a future date.')); back(); }
+    if ($date > date('Y-m-d')) { field_error('date', t('You cannot record attendance for a future date.')); back(); }
     $period = int_in('period');
     if ($period) tfind('periods', $period);
     $subject = int_in('subject') ?: null;

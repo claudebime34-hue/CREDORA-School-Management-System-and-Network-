@@ -14,7 +14,7 @@ function tt_tone(array $en, string $mode): array
 function tt_entries(int $versionId, string $mode, int $key): array
 {
     $col = ['class' => 'e.class_id', 'teacher' => 'e.teacher_id', 'room' => 'e.room_id'][$mode];
-    return all("SELECT e.*, c.name cname, s.name sname, u.name tname, r.name rname, p.name pname, p.start_time, p.end_time, p.sort FROM timetable_entries e JOIN classes c ON c.id=e.class_id JOIN subjects s ON s.id=e.subject_id JOIN periods p ON p.id=e.period_id LEFT JOIN users u ON u.id=e.teacher_id LEFT JOIN rooms r ON r.id=e.room_id WHERE e.version_id=? AND e.school_id=? AND $col=? ORDER BY e.day, p.sort, p.start_time", [$versionId, sid(), $key]);
+    return all("SELECT e.*, c.name cname, c.split_streams, s.name sname, s.stream, u.name tname, r.name rname, p.name pname, p.start_time, p.end_time, p.sort FROM timetable_entries e JOIN classes c ON c.id=e.class_id JOIN subjects s ON s.id=e.subject_id JOIN periods p ON p.id=e.period_id LEFT JOIN users u ON u.id=e.teacher_id LEFT JOIN rooms r ON r.id=e.room_id WHERE e.version_id=? AND e.school_id=? AND $col=? ORDER BY e.day, p.sort, p.start_time", [$versionId, sid(), $key]);
 }
 
 /** Colour key under a grid: what each colour means. */
@@ -36,7 +36,8 @@ function tt_daylist(array $entries, string $mode): string
     foreach ($entries as $en) $byDay[(int)$en['day']][] = $en;
     $today = (int)date('N');
     $h = '<div class="tt-daylist">';
-    foreach (tt_days(sid()) as $d) {
+    foreach (tt_all_days(sid()) as $d) {
+        if ($d === 6 && empty($byDay[6]) && !in_array(6, tt_days(sid()), true)) continue; // Saturday only when there are lessons
         $list = $byDay[$d] ?? [];
         $h .= '<details class="tt-day"' . ($d === $today || (!isset($byDay[$today]) && $d === array_key_first($byDay)) ? ' open' : '') . '><summary><span>' . e(day_name($d)) . ($d === $today ? ' <span class="badge text-bg-primary">' . e(t('Today')) . '</span>' : '') . '</span><span class="small text-muted">' . e(t(':n lesson(s)', ['n' => count($list)])) . '</span></summary>';
         if (!$list) $h .= '<div class="small text-muted px-2 pb-2">' . e(t('No lessons.')) . '</div>';
@@ -84,29 +85,45 @@ function tt_readiness(int $sid): array
     $days = tt_days($sid);
     $slots = count($periods) * count($days);
     if (!$periods) $issues[] = ['step' => 1, 'msg' => t('The school day has no lesson periods yet.'), 'fix' => '#tt-step1', 'label' => t('Set the school day')];
-    $cs = all('SELECT cs.class_id, cs.subject_id, cs.periods_per_week ppw, cs.double_periods dbl, c.name cname, s.name sname FROM class_subjects cs JOIN classes c ON c.id=cs.class_id JOIN subjects s ON s.id=cs.subject_id WHERE cs.school_id=? ORDER BY c.name, s.name', [$sid]);
+    $cs = all('SELECT cs.class_id, cs.subject_id, cs.periods_per_week ppw, cs.double_periods dbl, c.name cname, c.split_streams, c.saturday, s.name sname, s.stream FROM class_subjects cs JOIN classes c ON c.id=cs.class_id JOIN subjects s ON s.id=cs.subject_id WHERE cs.school_id=? ORDER BY c.name, s.name', [$sid]);
     if (!$cs) $issues[] = ['step' => 2, 'msg' => t('No class has subjects yet. Add the subjects each class studies and how many periods a week.'), 'fix' => url('sms/academic', ['a' => 'curriculum']), 'label' => t('Add subjects to classes')];
+    // A subject may be shared by several teachers: each gets their stated share, the rest split evenly
+    $shares = [];
+    foreach (all('SELECT class_id, subject_id, teacher_id, periods FROM teacher_assignments WHERE school_id=? AND start_date<=CURDATE() AND (end_date IS NULL OR end_date>=CURDATE()) ORDER BY id', [$sid]) as $a) $shares[$a['class_id'] . ':' . $a['subject_id']][(int)$a['teacher_id']] ??= $a['periods'] !== null ? (int)$a['periods'] : null;
     $assign = [];
-    foreach (all('SELECT class_id, subject_id, teacher_id FROM teacher_assignments WHERE school_id=? AND start_date<=CURDATE() AND (end_date IS NULL OR end_date>=CURDATE())', [$sid]) as $a) $assign[$a['class_id'] . ':' . $a['subject_id']] ??= (int)$a['teacher_id'];
+    foreach ($cs as $r) {
+        $k = $r['class_id'] . ':' . $r['subject_id'];
+        if (empty($shares[$k])) continue;
+        $fixed = array_sum(array_filter($shares[$k], fn($v) => $v !== null));
+        $open = array_keys(array_filter($shares[$k], fn($v) => $v === null));
+        foreach ($shares[$k] as $tid => $v) $assign[$k][$tid] = $v ?? (count($shares[$k]) === 1 ? (int)$r['ppw'] : (int) ceil(max(0, (int)$r['ppw'] - $fixed) / max(1, count($open))));
+    }
     $teachers = [];
     foreach (all("SELECT u.id, u.name, COALESCE(sp.max_periods_day, 6) max_day FROM users u JOIN user_roles r ON r.user_id=u.id AND r.role='teacher' LEFT JOIN staff_profiles sp ON sp.user_id=u.id WHERE u.school_id=?", [$sid]) as $t) $teachers[(int)$t['id']] = $t;
     foreach (all("SELECT params FROM timetable_constraints WHERE school_id=? AND kind='teacher_max_day' AND hard=1", [$sid]) as $c) { $p = json_decode($c['params'], true) ?: []; if (isset($teachers[$p['teacher_id'] ?? 0])) $teachers[$p['teacher_id']]['max_day'] = (int)$p['max']; }
-    $byClass = $byTeacher = [];
+    $byClass = $byTeacher = $classSlots = [];
     $missing = 0;
     foreach ($cs as $r) {
-        $byClass[$r['cname']] = ($byClass[$r['cname']] ?? 0) + (int)$r['ppw'];
-        $t = $assign[$r['class_id'] . ':' . $r['subject_id']] ?? null;
-        if (!$t) { if (++$missing <= 6) $issues[] = ['step' => 2, 'msg' => t('Nobody teaches :s in :c yet.', ['s' => $r['sname'], 'c' => $r['cname']]), 'fix' => url('sms/staff'), 'label' => t('Assign a teacher')]; }
-        else $byTeacher[$t] = ($byTeacher[$t] ?? 0) + (int)$r['ppw'];
+        // In a class split into streams, arts and science lessons run side by side: they use the busiest stream's periods
+        $st = (int)$r['split_streams'] === 1 ? ($r['stream'] ?: 'general') : 'general';
+        $byClass[$r['cname']][$st] = ($byClass[$r['cname']][$st] ?? 0) + (int)$r['ppw'];
+        $classSlots[$r['cname']] = count($periods) * (count($days) + ((int)$r['saturday'] === 1 && !in_array(6, $days, true) ? 1 : 0));
+        $who = $assign[$r['class_id'] . ':' . $r['subject_id']] ?? [];
+        if (!$who) { if (++$missing <= 6) $issues[] = ['step' => 2, 'msg' => t('Nobody teaches :s in :c yet.', ['s' => $r['sname'], 'c' => $r['cname']]), 'fix' => url('sms/staff'), 'label' => t('Assign a teacher')]; }
+        else foreach ($who as $tid => $n) $byTeacher[$tid] = ($byTeacher[$tid] ?? 0) + $n;
         if ((int)$r['dbl'] * 2 > (int)$r['ppw']) $issues[] = ['step' => 2, 'msg' => t(':s in :c asks for :d double periods but only has :n periods a week.', ['s' => $r['sname'], 'c' => $r['cname'], 'd' => $r['dbl'], 'n' => $r['ppw']]), 'fix' => url('sms/academic', ['a' => 'curriculum']), 'label' => t('Fix the curriculum')];
     }
     if ($missing > 6) $issues[] = ['step' => 2, 'msg' => t('…and :n more subjects without a teacher.', ['n' => $missing - 6]), 'fix' => url('sms/staff'), 'label' => t('Assign teachers')];
-    foreach ($byClass as $c => $n) if ($slots && $n > $slots) $issues[] = ['step' => 2, 'msg' => t(':c needs :n periods a week, but the school week only has :s.', ['c' => $c, 'n' => $n, 's' => $slots]), 'fix' => url('sms/academic', ['a' => 'curriculum']), 'label' => t('Reduce periods')];
+    $classNeeds = [];
+    foreach ($byClass as $c => $streams) { $other = array_diff_key($streams, ['general' => 1]); $classNeeds[$c] = ($streams['general'] ?? 0) + ($other ? max($other) : 0); }
+    foreach ($classNeeds as $c => $n) if ($classSlots[$c] && $n > $classSlots[$c]) $issues[] = ['step' => 2, 'msg' => t(':c needs :n periods a week, but the school week only has :s.', ['c' => $c, 'n' => $n, 's' => $classSlots[$c]]), 'fix' => url('sms/academic', ['a' => 'curriculum']), 'label' => t('Reduce periods')];
+    $byClass = $classNeeds;
+    $allDays = tt_all_days($sid);
     $unav = [];
     foreach (all('SELECT teacher_id, COUNT(*) n FROM teacher_unavailability WHERE school_id=? GROUP BY teacher_id', [$sid]) as $u) $unav[(int)$u['teacher_id']] = (int)$u['n'];
     foreach ($byTeacher as $tid => $n) {
         if (!isset($teachers[$tid])) continue;
-        $cap = min($slots - ($unav[$tid] ?? 0), (int)$teachers[$tid]['max_day'] * count($days));
+        $cap = min(count($periods) * count($allDays) - ($unav[$tid] ?? 0), (int)$teachers[$tid]['max_day'] * count($allDays));
         if ($n > $cap) $issues[] = ['step' => 3, 'msg' => t(':t has :n periods to teach but is only free for :c.', ['t' => $teachers[$tid]['name'], 'n' => $n, 'c' => $cap]), 'fix' => url('sms/staff', ['a' => 'view', 'id' => $tid]), 'label' => t('Share the load or free more time')];
     }
     return ['issues' => $issues, 'periods' => count($periods), 'days' => count($days), 'slots' => $slots, 'classes' => count($byClass), 'lessons' => array_sum($byClass), 'teachers' => count($byTeacher), 'subjects' => count($cs)];
@@ -193,7 +210,7 @@ function tt_conflict_html(array $c): string
 function tt_grid(int $versionId, string $mode, int $key, bool $editable, array $clashIds = []): string
 {
     $sid = sid();
-    $days = tt_days($sid);
+    $days = $mode === 'class' ? tt_class_days($key) : tt_all_days($sid);   // a class's own week (Saturday for exam classes)
     $today = (int)date('N');
     $periods = all('SELECT * FROM periods WHERE school_id=? ORDER BY sort, start_time', [$sid]);
     $entries = tt_entries($versionId, $mode, $key);
@@ -210,7 +227,7 @@ function tt_grid(int $versionId, string $mode, int $key, bool $editable, array $
             foreach ($map[$d][$p['id']] ?? [] as $en) {
                 $clash = in_array((int)$en['id'], $clashIds, true);
                 [$bg, $fg] = tt_tone($en, $mode);
-                $h .= '<div class="tt-cell' . ($clash ? ' clash' : '') . '"' . ($clash ? '' : ' style="background:' . $bg . ';border-left-color:' . $fg . '"') . '><strong>' . e($en['sname']) . '</strong><br>' . e($mode === 'class' ? ($en['tname'] ?? '—') : $en['cname']) . ($en['rname'] && $mode !== 'room' ? ' · ' . e($en['rname']) : '') . ($en['locked'] && $editable ? ' <i class="bi bi-lock-fill" title="' . e(t('Locked: kept when you generate again')) . '"></i>' : '');
+                $h .= '<div class="tt-cell' . ($clash ? ' clash' : '') . '"' . ($clash ? '' : ' style="background:' . $bg . ';border-left-color:' . $fg . '"') . '><strong>' . e($en['sname']) . '</strong>' . ((int)($en['split_streams'] ?? 0) === 1 && ($en['stream'] ?? 'general') !== 'general' ? ' <span class="tt-stream">' . e(tt_stream_name($en['stream'])) . '</span>' : '') . '<br>' . e($mode === 'class' ? ($en['tname'] ?? '—') : $en['cname']) . ($en['rname'] && $mode !== 'room' ? ' · ' . e($en['rname']) : '') . ($en['locked'] && $editable ? ' <i class="bi bi-lock-fill" title="' . e(t('Locked: kept when you generate again')) . '"></i>' : '');
                 if ($editable) $h .= '<div class="mt-1 no-print"><a class="small" href="' . e(url('sms/timetable', ['a' => 'entry', 'id' => $en['id']])) . '">' . e(t('Edit')) . '</a></div>';
                 $h .= '</div>';
             }
@@ -231,7 +248,7 @@ function latest_published(): ?array
 function tt_doc_page(array $v, string $mode, int $key): string
 {
     $sid = sid();
-    $days = tt_days($sid);
+    $days = $mode === 'class' ? tt_class_days($key) : tt_all_days($sid);
     $periods = all('SELECT * FROM periods WHERE school_id=? ORDER BY sort, start_time', [$sid]);
     $col = ['class' => 'e.class_id', 'teacher' => 'e.teacher_id', 'room' => 'e.room_id'][$mode];
     $entries = all("SELECT e.*, c.name cname, s.name sname, s.code scode, u.name tname, r.name rname FROM timetable_entries e JOIN classes c ON c.id=e.class_id JOIN subjects s ON s.id=e.subject_id LEFT JOIN users u ON u.id=e.teacher_id LEFT JOIN rooms r ON r.id=e.room_id WHERE e.version_id=? AND e.school_id=? AND $col=?", [$v['id'], $sid, $key]);
@@ -311,7 +328,7 @@ if ($a === 'mine') {
         $perDay = array_count_values(array_map(fn($en) => (int)$en['day'], $entries));
         $classes = array_unique(array_column($entries, 'cname')); sort($classes);
         arsort($perDay);
-        $slots = count(tt_teaching_periods(sid())) * count(tt_days(sid()));
+        $slots = count(tt_teaching_periods(sid())) * count(tt_all_days(sid()));
         $waiting = (int) val("SELECT COUNT(*) FROM lesson_swaps WHERE target_id=? AND status='pending' AND date>=CURDATE()", [uid()]);
         if ($waiting) echo '<div class="alert alert-info d-flex justify-content-between align-items-center gap-2"><span><i class="bi bi-arrow-left-right"></i> ' . e(t('A colleague asked to swap a lesson with you.')) . '</span><a class="btn btn-sm btn-primary" href="' . e(url('sms/timetable', ['a' => 'swaps'])) . '">' . e(t('Answer')) . '</a></div>';
         echo '<div class="row g-3"><div class="col-md-6">' . tt_today_card(tt_apply_swaps($entries, uid(), date('Y-m-d'))) . '</div><div class="col-md-6">';
@@ -380,7 +397,7 @@ if (role() === 'teacher' && in_array($a, ['availability', 'availability_save', '
     $me = uid();
     $selfOk = (int)(school()['availability_self'] ?? 1) === 1;
     $periods = tt_teaching_periods($sid);
-    $days = tt_days($sid);
+    $days = tt_all_days($sid);
     $pub = latest_published();
     if (is_post()) {
         csrf_check();
@@ -525,7 +542,7 @@ if (is_post()) {
         @set_time_limit(120);
         $P = tt_build_problem($sid, $lockFrom);
         try {
-            $res = config('solver.engine') === 'ortools' ? tt_solve_ortools($P) : tt_solve_php($P);
+            $res = config('solver.engine') === 'ortools' && empty($P['php_only']) ? tt_solve_ortools($P) : tt_solve_php($P);
         } catch (Throwable $e) {
             log_line('solver.log', $e->getMessage());
             flash('warning', t('The OR-Tools service is unavailable; the built-in solver was used.'));
@@ -552,7 +569,7 @@ if (is_post()) {
         if ($kind === 'teacher_unavailable' && int_in('teacher_id')) {
             $tch = tfind('users', int_in('teacher_id'));
             $day = int_in('day');
-            if (!in_array($day, tt_days($sid), true)) { flash('error', t('Choose a school day.')); redirect(url('sms/timetable') . '#tt-step3'); }
+            if (!in_array($day, tt_all_days($sid), true)) { flash('error', t('Choose a school day.')); redirect(url('sms/timetable') . '#tt-step3'); }
             $part = in_array(post('part'), ['all', 'morning', 'afternoon'], true) ? post('part') : 'all';
             $params = ['teacher_id' => (int)$tch['id'], 'day' => $day, 'part' => $part];
             $_POST['hard'] = 1;
@@ -605,7 +622,13 @@ if (is_post()) {
         $clash = [];
         $base = 'SELECT COUNT(*) FROM timetable_entries WHERE version_id=? AND day=? AND period_id=? AND id<>?';
         $args = [$vid, $d['day'], $d['period_id'], $id];
-        if (val($base . ' AND class_id=?', array_merge($args, [$d['class_id']]))) $clash[] = t('class already has a lesson');
+        // A class split into streams may have one lesson per stream at the same time (arts beside science)
+        $split = (int) val('SELECT split_streams FROM classes WHERE id=?', [$d['class_id']]) === 1;
+        $myStream = $split ? ((string) val('SELECT stream FROM subjects WHERE id=?', [$d['subject_id']]) ?: 'general') : 'general';
+        foreach (all('SELECT s.stream FROM timetable_entries e JOIN subjects s ON s.id=e.subject_id WHERE e.version_id=? AND e.day=? AND e.period_id=? AND e.id<>? AND e.class_id=?', array_merge($args, [$d['class_id']])) as $other) {
+            $os = $split ? ($other['stream'] ?: 'general') : 'general';
+            if ($myStream === 'general' || $os === 'general' || $os === $myStream) { $clash[] = t('class already has a lesson'); break; }
+        }
         if ($d['teacher_id'] && val($base . ' AND teacher_id=?', array_merge($args, [$d['teacher_id']]))) $clash[] = t('teacher is already teaching');
         if ($d['room_id'] && val($base . ' AND room_id=?', array_merge($args, [$d['room_id']]))) $clash[] = t('room is occupied');
         if ($d['teacher_id'] && val('SELECT 1 FROM teacher_unavailability WHERE teacher_id=? AND day=? AND period_id=?', [$d['teacher_id'], $d['day'], $d['period_id']])) $clash[] = t('teacher is unavailable');
@@ -752,7 +775,7 @@ if ($a === 'entry') {
     sms_layout_start($id ? t('Edit lesson') : t('Add lesson'), $v['name']);
     $periods = pairs('SELECT id, CONCAT(name, " (", TIME_FORMAT(start_time, "%H:%i"), ")") FROM periods WHERE school_id=? AND is_break=0 ORDER BY sort', [$sid]);
     $dayOpts = [];
-    foreach (tt_days($sid) as $d) $dayOpts[$d] = day_name($d);
+    foreach (tt_all_days($sid) as $d) $dayOpts[$d] = day_name($d);
     ?>
     <form method="post" action="<?= e(url('sms/timetable', ['a' => 'entry_save'])) ?>" class="card shadow-sm" style="max-width:720px"><div class="card-body row g-3"><?= csrf_field() ?>
       <input type="hidden" name="id" value="<?= (int)$id ?>"><input type="hidden" name="version" value="<?= (int)$v['id'] ?>">
@@ -956,7 +979,7 @@ $periodsNow = all('SELECT * FROM periods WHERE school_id=? ORDER BY sort, start_
 $teachersMap = teachers_list();
 $subjectsMap = subjects_list();
 $dayOpts = [];
-foreach (tt_days($sid) as $d) $dayOpts[$d] = day_name($d);
+foreach (tt_all_days($sid) as $d) $dayOpts[$d] = day_name($d);
 $issuesOf = fn(int $s) => array_values(array_filter($ready['issues'], fn($i) => $i['step'] === $s));
 $step = function (int $n, string $title, string $sub, bool $ok, string $body, bool $optional = false) {
     return '<div class="card shadow-sm mb-3 tt-step" id="tt-step' . $n . '"><div class="card-body"><div class="d-flex gap-3 align-items-start">'

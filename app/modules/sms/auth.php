@@ -71,7 +71,7 @@ if ($a === 'reset') {
         if (!$row) { flash('error', t('This reset link is invalid or has expired.')); redirect(url('sms/auth', ['a' => 'forgot_form'])); }
         $p = (string)post('password');
         if ($err = password_ok($p)) { flash('error', $err); redirect(url('sms/auth', ['a' => 'reset', 'token' => $token])); }
-        if ($p !== post('password2')) { flash('error', t('Passwords do not match.')); redirect(url('sms/auth', ['a' => 'reset', 'token' => $token])); }
+        if ($p !== post('password2')) { field_error('password2', t('Passwords do not match.')); redirect(url('sms/auth', ['a' => 'reset', 'token' => $token])); }
         tx(function () use ($row, $p) {
             update('users', ['password_hash' => hash_password($p), 'failed_logins' => 0, 'locked_until' => null], 'id=?', [$row['user_id']]);
             update('password_resets', ['used_at' => date('Y-m-d H:i:s')], 'id=?', [$row['id']]);

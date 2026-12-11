@@ -87,7 +87,7 @@ if (is_post()) {
     if ($a === 'guardian_add') {
         require_perm('students.manage');
         $st = tfind('students', int_in('id'));
-        if (!filter_var(post('email'), FILTER_VALIDATE_EMAIL)) { flash('error', t('Enter a valid email.')); back(); }
+        if (!filter_var(post('email'), FILTER_VALIDATE_EMAIL)) { field_error('email', t('Enter a valid email.')); back(); }
         [$u, $tmp] = link_parent((int)$st['id'], (string)post('name'), (string)post('email'), (string)post('phone'), (string)post('relationship'), (bool)post('verify'));
         flash('success', $tmp ? t('Parent account created; login details were emailed.') : t('Parent linked.'));
         redirect(url('sms/students', ['a' => 'view', 'id' => $st['id'], 'tab' => 'guardians']));

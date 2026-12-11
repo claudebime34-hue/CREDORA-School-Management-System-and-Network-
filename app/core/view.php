@@ -28,6 +28,10 @@ function html_head(string $title, string $extraHead = ''): void
 function html_foot(): void
 {
     echo app_update_banner();
+    // A form that failed comes back filled in, with its wrong fields marked (assets/js/app.js reads this)
+    $old = $_SESSION['_old_form'] ?? null;
+    unset($_SESSION['_old_form']);
+    if ($old && !is_post() && time() - (int)$old['at'] < 900) echo '<script type="application/json" id="edv-old-form">' . json_encode(['data' => $old['data'], 'fields' => $old['fields'], 'action' => $old['action'] ?? ''],JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) . '</script>';
     ?>
 <script src="<?= asset('vendor/bootstrap/bootstrap.bundle.min.js') ?>"></script>
 <script src="<?= asset('vendor/chartjs/chart.umd.min.js') ?>"></script>

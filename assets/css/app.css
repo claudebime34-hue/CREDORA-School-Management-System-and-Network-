@@ -54,6 +54,10 @@ a:focus-visible, button:focus-visible, .form-control:focus, .form-select:focus {
 .tt-cell.clash { background: #FDE8E8; border-left-color: #DC3545; }
 .tt-break td { background: #FAFAFC; height: 26px; color: #999; text-align: center; }
 .tt-grid th.tt-today-col, .tt-grid td.tt-today-col { background: #F5F7FF; }
+/* arts and science lessons of one class running at the same time: stacked in the same box */
+.tt-cell + .tt-cell { margin-top: 4px; }
+.tt-grid td:has(.tt-cell + .tt-cell) .tt-cell { height: auto; }
+.tt-stream { display: inline-block; font-size: .65rem; font-weight: 600; padding: 0 6px; border-radius: 999px; background: rgba(15,23,42,.08); vertical-align: middle; }
 /* timetable: colour key, day list, today card, builder steps */
 .tt-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .tt-legend span { font-size: .75rem; padding: 3px 10px; border-radius: 999px; border-left: 4px solid; }

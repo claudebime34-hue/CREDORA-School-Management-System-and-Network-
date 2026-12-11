@@ -31,6 +31,100 @@
   // never submit a password while it is shown as plain text (browsers may otherwise save it as text)
   document.addEventListener('submit', function (e) { e.target.querySelectorAll('.pw-field input[type=text]').forEach(function (i) { i.type = 'password'; }); }, true);
 
+  // Forms: check before sending and show each problem under its field (nothing typed is lost);
+  // after a failed save the server sends the form back filled in, with its wrong fields marked.
+  var required = fr ? 'Ce champ est obligatoire.' : 'This field is required.';
+  function hostOf(el) {
+    if (el.type === 'radio' || el.type === 'checkbox') return el.closest('.form-check, .btn-group, .att-opt, .tt-rule-form') || el.parentNode;
+    return el.closest('.pw-field, .input-group, .cx-pass') || el;
+  }
+  function markBad(el, msg) {
+    el.classList.add('is-invalid');
+    el.setAttribute('aria-invalid', 'true');
+    var host = hostOf(el), fb = host.nextElementSibling;
+    if (!fb || !fb.classList.contains('invalid-feedback')) {
+      fb = document.createElement('div');
+      fb.className = 'invalid-feedback';
+      fb.id = 'fb-' + Math.random().toString(36).slice(2);
+      host.parentNode.insertBefore(fb, host.nextSibling);
+    }
+    fb.textContent = msg || required;
+    fb.style.display = 'block';
+    el.setAttribute('aria-describedby', fb.id);
+  }
+  function clearBad(el) {
+    el.classList.remove('is-invalid');
+    el.removeAttribute('aria-invalid');
+    var fb = hostOf(el).nextElementSibling;
+    if (fb && fb.classList.contains('invalid-feedback')) fb.style.display = 'none';
+  }
+  function showFirst(el) {
+    var d = el.closest('details'); if (d) d.open = true;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    try { el.focus({ preventScroll: true }); } catch (e) {}
+  }
+  document.querySelectorAll('form').forEach(function (f) {
+    if (f.hasAttribute('data-native-validation')) return;
+    f.noValidate = true;
+    f.addEventListener('submit', function (e) {
+      if (f.checkValidity()) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      var first = null, seen = {};
+      f.querySelectorAll('input, select, textarea').forEach(function (el) {
+        if (!el.willValidate || el.checkValidity()) return;
+        if (el.type === 'radio') { if (seen[el.name]) return; seen[el.name] = 1; }
+        markBad(el, el.validationMessage);
+        first = first || el;
+      });
+      if (first) showFirst(first);
+    }, true);
+    var recheck = function (e) { var el = e.target; if (el.classList && el.classList.contains('is-invalid') && el.checkValidity()) clearBad(el); };
+    f.addEventListener('input', recheck);
+    f.addEventListener('change', recheck);
+  });
+  var oldEl = document.getElementById('edv-old-form');
+  if (oldEl) {
+    try {
+      var O = JSON.parse(oldEl.textContent), D = O.data || {}, F = O.fields || {};
+      var target = O.action ? new URL(O.action, location.href) : null;
+      var sameTarget = function (f) {
+        if (!target) return true;
+        var a = new URL(f.getAttribute('action') || location.href, location.href);
+        return a.pathname === target.pathname && (a.searchParams.get('r') || '') === (target.searchParams.get('r') || '') && (a.searchParams.get('a') || '') === (target.searchParams.get('a') || '');
+      };
+      // the form that was sent: same address, and the most fields in common with what was typed
+      var keys = Object.keys(D).concat(Object.keys(F)), best = null, bestScore = 0;
+      document.querySelectorAll('form').forEach(function (f) {
+        if (!sameTarget(f)) return;
+        var s = 0;
+        keys.forEach(function (k) { if (f.querySelector('[name="' + CSS.escape(k) + '"], [name^="' + CSS.escape(k) + '["]')) s++; });
+        if (s > bestScore) { best = f; bestScore = s; }
+      });
+      if (best) {
+        var counters = {};
+        Array.prototype.forEach.call(best.elements, function (el) {
+          if (!el.name || /^(password|file|hidden|submit|button|reset)$/.test(el.type) || el.name === '_csrf') return;
+          var m = el.name.match(/^([^\[]+)(?:\[([^\]]*)\])?$/); if (!m) return;
+          var v = D[m[1]];
+          if (m[2] !== undefined && v && typeof v === 'object') {
+            if (m[2] === '') { counters[el.name] = (counters[el.name] || 0); v = el.type === 'checkbox' || el.multiple ? v : Object.values(v)[counters[el.name]++]; }
+            else v = v[m[2]];
+          }
+          if (el.type === 'checkbox') { el.checked = v !== undefined && (typeof v === 'object' ? Object.values(v).indexOf(el.value) >= 0 : String(v) === el.value || (v === '1' && el.value === 'on')); return; }
+          if (el.type === 'radio') { if (v !== undefined) el.checked = String(v) === el.value; return; }
+          if (el.multiple && v && typeof v === 'object') { var arr = Object.values(v); Array.prototype.forEach.call(el.options, function (o) { o.selected = arr.indexOf(o.value) >= 0; }); return; }
+          if (v !== undefined && typeof v !== 'object') el.value = v;
+        });
+        var firstBad = null;
+        Object.keys(F).forEach(function (name) {
+          var el = best.querySelector('[name="' + CSS.escape(name) + '"], [name="' + CSS.escape(name) + '[]"]');
+          if (el) { markBad(el, F[name]); firstBad = firstBad || el; }
+        });
+        if (firstBad) showFirst(firstBad);
+      }
+    } catch (e) {}
+  }
+
   // PWA
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(function () {});

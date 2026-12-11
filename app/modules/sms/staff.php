@@ -13,7 +13,7 @@ if (is_post()) {
         if (!filter_var($email, FILTER_VALIDATE_EMAIL) || !post('name')) { flash('error', t('Name and a valid email are required.')); back(); }
         $roles = array_values(array_intersect((array)($_POST['roles'] ?? []), SMS_ROLES));
         if (!$roles) { flash('error', t('Choose at least one role.')); back(); }
-        if (val('SELECT 1 FROM users WHERE school_id=? AND email=? AND id<>?', [$sid, $email, $id])) { flash('error', t('Another account in this school uses that email.')); back(); }
+        if (val('SELECT 1 FROM users WHERE school_id=? AND email=? AND id<>?', [$sid, $email, $id])) { field_error('email', t('Another account in this school uses that email.')); back(); }
         $tmp = null;
         try {
         $id = tx(function () use ($id, $email, $roles, $sid, &$tmp) {
@@ -93,14 +93,29 @@ if (is_post()) {
         // Validate against academic structure (SMS-FR-022)
         if (!val('SELECT 1 FROM class_subjects WHERE class_id=? AND subject_id=?', [$cls['id'], $sub['id']])) { flash('error', t(':s is not part of the :c curriculum. Add it under Academic Setup → Curriculum first.', ['s' => $sub['name'], 'c' => $cls['name']])); back(); }
         $start = post('start_date') ?: date('Y-m-d');
-        // End any current assignment of another teacher for the same class/subject (date-stamped history, SMS-FR-023)
-        $prev = all('SELECT * FROM teacher_assignments WHERE school_id=? AND class_id=? AND subject_id=? AND (end_date IS NULL OR end_date >= ?) AND teacher_id<>?', [$sid, $cls['id'], $sub['id'], $start, $t['id']]);
-        foreach ($prev as $p) update('teacher_assignments', ['end_date' => date('Y-m-d', strtotime($start . ' -1 day'))], 'id=?', [$p['id']]);
-        if (!val('SELECT 1 FROM teacher_assignments WHERE school_id=? AND teacher_id=? AND class_id=? AND subject_id=? AND (end_date IS NULL OR end_date>=CURDATE())', [$sid, $t['id'], $cls['id'], $sub['id']])) {
-            $id = insert('teacher_assignments', ['school_id' => $sid, 'teacher_id' => $t['id'], 'class_id' => $cls['id'], 'subject_id' => $sub['id'], 'start_date' => $start, 'created_by' => uid()]);
-            audit('assignments.create', 'teacher_assignment', $id, 'success', ['ended' => array_column($prev, 'id')]);
+        // Shared subject: several teachers teach different parts of one subject in one class, each with their own periods
+        $share = (bool) post('share');
+        $periods = int_in('periods') ?: null;
+        $part = mb_substr(trim((string)post('part')), 0, 80) ?: null;
+        $ppw = (int) val('SELECT periods_per_week FROM class_subjects WHERE class_id=? AND subject_id=?', [$cls['id'], $sub['id']]);
+        if ($share) {
+            if (!$periods || $periods >= $ppw) { field_error('periods', t('Give this teacher’s share in periods a week: fewer than the :n periods of :s.', ['n' => $ppw, 's' => $sub['name']])); back(); }
+            $others = (int) val('SELECT COALESCE(SUM(periods),0) FROM teacher_assignments WHERE school_id=? AND class_id=? AND subject_id=? AND teacher_id<>? AND (end_date IS NULL OR end_date>=CURDATE())', [$sid, $cls['id'], $sub['id'], $t['id']]);
+            if ($others + $periods > $ppw) { field_error('periods', t('The shares would add up to :m periods, but :s has :n a week in :c.', ['m' => $others + $periods, 's' => $sub['name'], 'n' => $ppw, 'c' => $cls['name']])); back(); }
+            $prev = [];
+        } else {
+            // End any current assignment of another teacher for the same class/subject (date-stamped history, SMS-FR-023)
+            $prev = all('SELECT * FROM teacher_assignments WHERE school_id=? AND class_id=? AND subject_id=? AND (end_date IS NULL OR end_date >= ?) AND teacher_id<>?', [$sid, $cls['id'], $sub['id'], $start, $t['id']]);
+            foreach ($prev as $p) update('teacher_assignments', ['end_date' => date('Y-m-d', strtotime($start . ' -1 day'))], 'id=?', [$p['id']]);
+            $periods = null;
         }
-        flash('success', t('Assignment saved.') . ($prev ? ' ' . t('Previous teacher’s assignment was end-dated.') : ''));
+        $mine = one('SELECT id FROM teacher_assignments WHERE school_id=? AND teacher_id=? AND class_id=? AND subject_id=? AND (end_date IS NULL OR end_date>=CURDATE())', [$sid, $t['id'], $cls['id'], $sub['id']]);
+        if ($mine) update('teacher_assignments', ['periods' => $periods, 'part' => $share ? $part : null], 'id=?', [$mine['id']]);
+        else {
+            $id = insert('teacher_assignments', ['school_id' => $sid, 'teacher_id' => $t['id'], 'class_id' => $cls['id'], 'subject_id' => $sub['id'], 'start_date' => $start, 'created_by' => uid(), 'periods' => $periods, 'part' => $share ? $part : null]);
+            audit('assignments.create', 'teacher_assignment', $id, 'success', ['ended' => array_column($prev, 'id'), 'shared' => $share]);
+        }
+        flash('success', t('Assignment saved.') . ($prev ? ' ' . t('Previous teacher’s assignment was end-dated.') : '') . ($share ? ' ' . t('The subject is shared: :n period(s) a week for this teacher.', ['n' => $periods]) : ''));
         back();
     }
     if ($a === 'end_assign') {
@@ -184,13 +199,14 @@ if ($a === 'view') {
     if (in_array('teacher', $roles, true)) {
         $as = all('SELECT ta.*, c.name cname, s.name sname FROM teacher_assignments ta JOIN classes c ON c.id=ta.class_id JOIN subjects s ON s.id=ta.subject_id WHERE ta.teacher_id=? AND ta.school_id=? ORDER BY (ta.end_date IS NULL) DESC, ta.start_date DESC', [$u['id'], $sid]);
         echo '<div class="card shadow-sm"><div class="card-body"><h2 class="h6">' . e(t('Teaching assignments')) . '</h2><table class="table table-sm"><thead><tr><th>' . e(t('Class')) . '</th><th>' . e(t('Subject')) . '</th><th>' . e(t('From')) . '</th><th>' . e(t('To')) . '</th><th></th></tr></thead><tbody>';
-        foreach ($as as $x) echo '<tr class="' . ($x['end_date'] && $x['end_date'] < date('Y-m-d') ? 'text-muted' : '') . '"><td>' . e($x['cname']) . '</td><td>' . e($x['sname']) . '</td><td>' . e(fdate($x['start_date'])) . '</td><td>' . e($x['end_date'] ? fdate($x['end_date']) : t('current')) . '</td><td class="text-end">' . (!$x['end_date'] && can('staff.manage') ? post_button(url('sms/staff', ['a' => 'end_assign']), e(t('End')), 'btn-sm btn-light', t('End this assignment today?'), ['aid' => $x['id']]) : '') . '</td></tr>';
+        foreach ($as as $x) echo '<tr class="' . ($x['end_date'] && $x['end_date'] < date('Y-m-d') ? 'text-muted' : '') . '"><td>' . e($x['cname']) . '</td><td>' . e($x['sname']) . ($x['periods'] ? '<div class="x-small text-muted">' . e(t('Shared: :n period(s) a week', ['n' => $x['periods']])) . ($x['part'] ? ' · ' . e($x['part']) : '') . '</div>' : '') . '</td><td>' . e(fdate($x['start_date'])) . '</td><td>' . e($x['end_date'] ? fdate($x['end_date']) : t('current')) . '</td><td class="text-end">' . (!$x['end_date'] && can('staff.manage') ? post_button(url('sms/staff', ['a' => 'end_assign']), e(t('End')), 'btn-sm btn-light', t('End this assignment today?'), ['aid' => $x['id']]) : '') . '</td></tr>';
         echo '</tbody></table>';
-        if (can('staff.manage')) echo '<form method="post" action="' . e(url('sms/staff', ['a' => 'assign'])) . '" class="row g-2">' . csrf_field() . '<input type="hidden" name="teacher_id" value="' . (int)$u['id'] . '"><div class="col-md-4"><select class="form-select form-select-sm" name="class_id" required>' . sel(classes_list(), '', true, t('Class')) . '</select></div><div class="col-md-4"><select class="form-select form-select-sm" name="subject_id" required>' . sel(subjects_list(), '', true, t('Subject')) . '</select></div><div class="col-md-2"><input class="form-control form-control-sm" type="date" name="start_date" value="' . date('Y-m-d') . '"></div><div class="col-md-2"><button class="btn btn-sm btn-primary w-100">' . e(t('Assign')) . '</button></div></form>';
+        if (can('staff.manage')) echo '<form method="post" action="' . e(url('sms/staff', ['a' => 'assign'])) . '" class="row g-2">' . csrf_field() . '<input type="hidden" name="teacher_id" value="' . (int)$u['id'] . '"><div class="col-md-4"><select class="form-select form-select-sm" name="class_id" required>' . sel(classes_list(), '', true, t('Class')) . '</select></div><div class="col-md-4"><select class="form-select form-select-sm" name="subject_id" required>' . sel(subjects_list(), '', true, t('Subject')) . '</select></div><div class="col-md-2"><input class="form-control form-control-sm" type="date" name="start_date" value="' . date('Y-m-d') . '"></div><div class="col-md-2"><button class="btn btn-sm btn-primary w-100">' . e(t('Assign')) . '</button></div>'
+            . '<div class="col-12"><details><summary class="small text-primary">' . e(t('Share the subject with another teacher (different parts)')) . '</summary><div class="row g-2 mt-1 align-items-start"><div class="col-12"><div class="form-check"><input class="form-check-input" type="checkbox" name="share" value="1" id="share-' . (int)$u['id'] . '"><label class="form-check-label small" for="share-' . (int)$u['id'] . '">' . e(t('Keep the current teacher; this teacher takes part of the subject')) . '</label></div></div><div class="col-6 col-md-5"><input class="form-control form-control-sm" type="number" name="periods" min="1" max="20" placeholder="' . e(t('Periods a week')) . '"></div><div class="col-6 col-md-7"><input class="form-control form-control-sm" name="part" maxlength="80" placeholder="' . e(t('Part, e.g. Organic chemistry')) . '"></div></div></details></div></form>';
         echo '</div></div>';
         // Availability grid
         $periods = tt_teaching_periods($sid);
-        $days = tt_days($sid);
+        $days = tt_all_days($sid);
         $off = [];
         foreach (all('SELECT day, period_id FROM teacher_unavailability WHERE teacher_id=?', [$u['id']]) as $x) $off[$x['day'] . '-' . $x['period_id']] = true;
         echo '<div class="card shadow-sm mt-3"><div class="card-body"><h2 class="h6">' . e(t('Availability (tick periods when NOT available)')) . '</h2><form method="post" action="' . e(url('sms/staff', ['a' => 'availability'])) . '">' . csrf_field() . '<input type="hidden" name="id" value="' . (int)$u['id'] . '"><div class="table-responsive"><table class="table table-sm text-center"><thead><tr><th></th>';
